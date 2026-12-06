@@ -16,6 +16,9 @@ checked it. Every pull request and every push to `main` runs these stages (`.git
 Stage 5 is six jobs (`lint`, `test` on three OSes, `go-floor`, `fuzz`, `mutation`, `cli-and-examples`), all
 listed in the release gate's `needs`.
 
+Outside the release gate, `codeql.yml` runs CodeQL (`security-and-quality`) over the Go module, the CI gate scripts
+and the workflows on every pull request, every push to `main` and weekly.
+
 Workflows run with `persist-credentials: false`, on GitHub-hosted runners only, with a timeout on every job, and
 every action is pinned to a full commit SHA with its tag in a comment. The workflow token is read-only
 (`contents: read`); only the intake job adds `pull-requests: read`, to read the description. Concurrency cancels a
