@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary
+*.jar binary
+*.woff2 binary
+*.glb binary
+# Cached API responses are compared byte-for-byte with manifest.json.
+internal/accuracy/testdata/** -text

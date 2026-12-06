@@ -1,0 +1,510 @@
+package main
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"math"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agentic-work/solar"
+)
+
+// testNow is the clock every test run sees; no test depends on the real time.
+var testNow = time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
+
+func runOK(t *testing.T, args ...string) string {
+	t.Helper()
+	var out, errb bytes.Buffer
+	if err := run(args, &out, &errb, testNow); err != nil {
+		t.Fatalf("sun %s: %v (stderr: %s)", strings.Join(args, " "), err, errb.String())
+	}
+	return out.String()
+}
+
+func runErr(t *testing.T, args ...string) error {
+	t.Helper()
+	var out, errb bytes.Buffer
+	err := run(args, &out, &errb, testNow)
+	if err == nil {
+		t.Fatalf("sun %s: expected an error", strings.Join(args, " "))
+	}
+	return err
+}
+
+func TestHelp(t *testing.T) {
+	for _, a := range [][]string{nil, {"help"}, {"-h"}} {
+		if out := runOK(t, a...); !strings.Contains(out, "Commands:") {
+			t.Errorf("help %v: %q", a, out)
+		}
+	}
+}
+
+func TestNowJSONKnownInstant(t *testing.T) {
+	// Greenwich, June solstice 2026 near noon: sun is due south-ish and
+	// about 90 - 51.48 + 23.44 = 61.96 degrees up.
+	out := runOK(t, "now", "--lat", "51.4769", "--lon", "0", "--time", "2026-06-21T12:02:00Z", "--format", "json")
+	var p struct {
+		Azimuth, Elevation, Declination float64
+	}
+	if err := json.Unmarshal([]byte(out), &p); err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(p.Elevation-61.96) > 0.1 {
+		t.Errorf("elevation %.3f, want ~61.96", p.Elevation)
+	}
+	if math.Abs(p.Azimuth-180) > 2 {
+		t.Errorf("azimuth %.3f, want ~180", p.Azimuth)
+	}
+	if math.Abs(p.Declination-23.43) > 0.05 {
+		t.Errorf("declination %.3f, want ~23.43", p.Declination)
+	}
+}
+
+func TestNowText(t *testing.T) {
+	out := runOK(t, "now", "--lat", "0", "--lon", "0", "--time", "2026-03-20T12:00:00Z")
+	for _, want := range []string{"azimuth", "elevation", "equation of time", "subsolar point"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestDefaultsUseInjectedClock(t *testing.T) {
+	out := runOK(t, "now", "--lat", "0", "--lon", "0", "--format", "json")
+	if !strings.Contains(out, `"time": "2026-09-23T00:00:00Z"`) {
+		t.Errorf("now: did not use the injected clock: %s", out)
+	}
+	// 2026-09-23 00:00 UTC is already 14:00 on the 23rd in Kiritimati (+14)
+	// and still the 22nd in Honolulu (-10): "today" is taken in --tz.
+	for tz, want := range map[string]string{
+		"Pacific/Kiritimati": `"date": "2026-09-23T00:00:00+14:00"`,
+		"Pacific/Honolulu":   `"date": "2026-09-22T00:00:00-10:00"`,
+	} {
+		out := runOK(t, "day", "--lat", "0", "--lon", "0", "--tz", tz, "--format", "json")
+		if !strings.Contains(out, want) {
+			t.Errorf("day --tz %s: want %s in %s", tz, want, out)
+		}
+	}
+	out = runOK(t, "year", "--lat", "0", "--lon", "0", "--format", "csv")
+	recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recs[1][0] != "2026-01-01" {
+		t.Errorf("year: first row %v, want 2026-01-01", recs[1])
+	}
+}
+
+// The CLI must hand the library the right local day and print its result
+// unchanged; the library's own tests check the values against USNO.
+func TestDayDenverSolstice(t *testing.T) {
+	out := runOK(t, "day", "--lat", "39.74", "--lon", "-104.99", "--date", "2026-06-21", "--tz", "America/Denver",
+		"--format", "json")
+	var got solar.Events
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	denver, err := loadLocation("America/Denver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := solar.DayEvents(time.Date(2026, 6, 21, 0, 0, 0, 0, denver), 39.74, -104.99)
+	if !got.Date.Equal(want.Date) || !got.Sunrise.Equal(want.Sunrise) || !got.Sunset.Equal(want.Sunset) ||
+		got.DayLength != want.DayLength || got.PolarDay {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	if s := got.Sunrise.Format("15:04 -07:00"); s != "05:32 -06:00" {
+		t.Errorf("sunrise %s, want 05:32 MDT (USNO: 05:32)", s)
+	}
+}
+
+func TestDayPolarText(t *testing.T) {
+	out := runOK(t, "day", "--lat", "69.6492", "--lon", "18.9553", "--date", "2026-06-21", "--tz", "Europe/Oslo")
+	if !strings.Contains(out, "polar day") || !strings.Contains(out, "24h00m00s") {
+		t.Errorf("Tromso midsummer should be polar day:\n%s", out)
+	}
+	out = runOK(t, "day", "--lat", "69.6492", "--lon", "18.9553", "--date", "2026-12-21", "--tz", "Europe/Oslo")
+	if !strings.Contains(out, "polar night") {
+		t.Errorf("Tromso midwinter should be polar night:\n%s", out)
+	}
+}
+
+func TestPathCSV(t *testing.T) {
+	out := runOK(t, "path", "--lat", "39.74", "--lon", "-104.99", "--date", "2026-06-21", "--tz", "America/Denver",
+		"--step", "1h", "--format", "csv")
+	recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1+25 { // header + 00:00..24:00 inclusive
+		t.Fatalf("got %d rows, want 26", len(recs))
+	}
+	if recs[0][0] != "time" || recs[1][0] != "2026-06-21T00:00:00-06:00" {
+		t.Errorf("unexpected rows: %v %v", recs[0], recs[1])
+	}
+}
+
+func TestYearCSVRows(t *testing.T) {
+	out := runOK(t, "year", "--lat", "0", "--lon", "0", "--year", "2028", "--format", "csv")
+	recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1+366 { // 2028 is a leap year
+		t.Fatalf("got %d rows, want 367", len(recs))
+	}
+}
+
+func TestAnalemmaJSON(t *testing.T) {
+	out := runOK(t, "analemma", "--lat", "40.71", "--lon", "-74.01", "--year", "2026", "--clock", "12:00",
+		"--tz", "America/New_York", "--format", "json")
+	var s []struct{ Elevation float64 }
+	if err := json.Unmarshal([]byte(out), &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s) != 365 {
+		t.Fatalf("got %d samples, want 365", len(s))
+	}
+}
+
+func TestNightGeoJSON(t *testing.T) {
+	out := runOK(t, "night", "--time", "2026-12-21T12:00:00Z", "--n", "90")
+	var fc struct {
+		Type     string
+		Features []struct {
+			Geometry struct {
+				Type        string
+				Coordinates json.RawMessage
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &fc); err != nil {
+		t.Fatal(err)
+	}
+	if fc.Type != "FeatureCollection" || len(fc.Features) != 2 {
+		t.Fatalf("bad collection: %+v", fc)
+	}
+	if fc.Features[0].Geometry.Type != "MultiPolygon" || fc.Features[1].Geometry.Type != "Point" {
+		t.Errorf("geometry types: %s, %s", fc.Features[0].Geometry.Type, fc.Features[1].Geometry.Type)
+	}
+	var mp [][][][2]float64
+	if err := json.Unmarshal(fc.Features[0].Geometry.Coordinates, &mp); err != nil {
+		t.Fatal(err)
+	}
+	for _, poly := range mp {
+		ring := poly[0]
+		if ring[0] != ring[len(ring)-1] {
+			t.Error("ring is not closed")
+		}
+	}
+}
+
+func TestSubsolar(t *testing.T) {
+	out := runOK(t, "subsolar", "--time", "2026-06-21T12:00:00Z", "--format", "json")
+	var p struct{ Lat, Lon float64 }
+	if err := json.Unmarshal([]byte(out), &p); err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(p.Lat-23.43) > 0.05 || math.Abs(p.Lon) > 1 {
+		t.Errorf("subsolar %.3f, %.3f; want ~23.43, ~0", p.Lat, p.Lon)
+	}
+}
+
+func TestErrors(t *testing.T) {
+	cases := [][]string{
+		{"bogus"},
+		{"now"},                               // missing lat/lon
+		{"now", "--lat", "91", "--lon", "0"},  // lat out of range
+		{"now", "--lat", "0", "--lon", "181"}, // lon out of range
+		{"now", "--lat", "NaN", "--lon", "0"}, // NaN passes naive range checks
+		{"now", "--lat", "0", "--lon", "Inf"},
+		{"night", "--elev", "NaN"},
+		{"subsolar", "--format", "xml"},
+		{"year", "--lat", "0", "--lon", "0", "--format", "geojson"},
+		{"now", "--lat", "0", "--lon", "0", "--tz", "Not/AZone"},
+		{"now", "--lat", "0", "--lon", "0", "--format", "xml"},
+		{"day", "--lat", "0", "--lon", "0", "--date", "21/06/2026"},
+		{"path", "--lat", "0", "--lon", "0", "--step", "1s"},
+		{"analemma", "--lat", "0", "--lon", "0", "--clock", "noon"},
+		{"night", "--n", "2"},
+		{"subsolar", "--time", "yesterday"},
+		{"now", "--lat", "0", "--lon", "0", "extra"}, // stray positional argument
+		{"year", "--lat", "0", "--lon", "0", "--year", "10000"},
+		{"analemma", "--lat", "0", "--lon", "0", "--year", "-5"},
+	}
+	for _, c := range cases {
+		runErr(t, c...)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	if out := runOK(t, "version"); !strings.HasPrefix(out, "sun ") {
+		t.Errorf("version: %q", out)
+	}
+}
+
+// Every command must report a write failure instead of exiting 0 on a full
+// disk or closed pipe.
+func TestWriteErrorsPropagate(t *testing.T) {
+	for _, args := range [][]string{
+		{"now", "--lat", "0", "--lon", "0", "--time", "2026-03-20T12:00:00Z"},
+		{"now", "--lat", "0", "--lon", "0", "--time", "2026-03-20T12:00:00Z", "--format", "json"},
+		{"day", "--lat", "0", "--lon", "0", "--date", "2026-03-20"},
+		{"path", "--lat", "0", "--lon", "0", "--date", "2026-03-20", "--format", "csv"},
+		{"path", "--lat", "0", "--lon", "0", "--date", "2026-03-20"},
+		{"year", "--lat", "0", "--lon", "0", "--year", "2026", "--format", "csv"},
+		{"year", "--lat", "0", "--lon", "0", "--year", "2026"},
+		{"night", "--time", "2026-03-20T12:00:00Z", "--n", "8"},
+		{"subsolar", "--time", "2026-03-20T12:00:00Z"},
+		{"version"},
+		{"help"},
+	} {
+		if err := run(args, failWriter{}, io.Discard, testNow); !errors.Is(err, errWrite) {
+			t.Errorf("sun %s: err = %v, want errWrite", strings.Join(args, " "), err)
+		}
+	}
+}
+
+var errWrite = errors.New("write failed")
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errWrite }
+
+func TestParseInstantLocal(t *testing.T) {
+	loc, err := loadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseInstant("2026-07-04T12:00", loc, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 7, 4, 16, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// A bad flag is reported once, by the flag package, and run marks the error
+// so main does not print it again.
+func TestBadFlagReportedOnce(t *testing.T) {
+	var out, errb bytes.Buffer
+	err := run([]string{"now", "--bogus"}, &out, &errb, testNow)
+	if !errors.As(err, new(flagError)) {
+		t.Fatalf("err = %v, want flagError", err)
+	}
+	if !strings.Contains(errb.String(), "flag provided but not defined: -bogus") {
+		t.Errorf("stderr = %q", errb.String())
+	}
+	err = run([]string{"now", "-h"}, &out, &errb, testNow)
+	if !errors.Is(err, flag.ErrHelp) || errors.As(err, new(flagError)) {
+		t.Errorf("-h: err = %v, want bare flag.ErrHelp", err)
+	}
+}
+
+// The local day containing 1867-10-19 in America/Sitka is about 48 h long
+// (the switch from Russian to American local mean time); 'sun day' and
+// 'sun year' over it used to panic in the library's day sampler.
+func TestLongLocalDay(t *testing.T) {
+	out := runOK(t, "day", "--lat", "57.05", "--lon", "-135.33", "--date", "1867-10-19", "--tz", "America/Sitka",
+		"--format", "json")
+	var got solar.Events
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Sunrise.IsZero() || got.Sunset.IsZero() {
+		t.Errorf("Sitka 1867-10-19: missing sunrise or sunset: %+v", got)
+	}
+	out = runOK(t, "year", "--lat", "57.05", "--lon", "-135.33", "--year", "1867", "--tz", "America/Sitka",
+		"--format", "csv")
+	recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) < 1+360 {
+		t.Errorf("year 1867 in Sitka: %d rows", len(recs))
+	}
+}
+
+// Each command reports its own bad input: an unknown flag (already printed by
+// the flag package, so marked flagError), an unknown zone, a malformed date or
+// time. The message names the flag, so the user knows what to fix.
+func TestEveryCommandRejectsBadInput(t *testing.T) {
+	loc := []string{"--lat", "0", "--lon", "0"}
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"day", "--bogus"}, "flag provided but not defined"},
+		{[]string{"path", "--bogus"}, "flag provided but not defined"},
+		{[]string{"analemma", "--bogus"}, "flag provided but not defined"},
+		{[]string{"year", "--bogus"}, "flag provided but not defined"},
+		{[]string{"night", "--bogus"}, "flag provided but not defined"},
+		{[]string{"subsolar", "--bogus"}, "flag provided but not defined"},
+		{append([]string{"day", "--tz", "Not/AZone"}, loc...), `--tz "Not/AZone"`},
+		{append([]string{"path", "--tz", "Not/AZone"}, loc...), `--tz "Not/AZone"`},
+		{append([]string{"analemma", "--tz", "Not/AZone"}, loc...), `--tz "Not/AZone"`},
+		{append([]string{"year", "--tz", "Not/AZone"}, loc...), `--tz "Not/AZone"`},
+		{append([]string{"now", "--time", "yesterday"}, loc...), `--time "yesterday"`},
+		{append([]string{"path", "--date", "21/06/2026"}, loc...), `--date "21/06/2026"`},
+		{[]string{"night", "--time", "yesterday"}, `--time "yesterday"`},
+	}
+	for _, c := range cases {
+		err := runErr(t, c.args...)
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("sun %s: error %q, want it to contain %q", strings.Join(c.args, " "), err, c.want)
+		}
+		if isFlag := errors.As(err, new(flagError)); isFlag != (c.want == "flag provided but not defined") {
+			t.Errorf("sun %s: flagError = %v", strings.Join(c.args, " "), isFlag)
+		}
+	}
+}
+
+// flagError keeps the flag package's message and its cause, so errors.Is
+// still sees through it.
+func TestFlagErrorWrapsCause(t *testing.T) {
+	cause := errors.New("bad flag")
+	err := error(flagError{cause})
+	if err.Error() != "bad flag" {
+		t.Errorf("Error() = %q, want the cause's message", err.Error())
+	}
+	if !errors.Is(err, cause) {
+		t.Error("errors.Is does not reach the cause")
+	}
+}
+
+func TestYearJSON(t *testing.T) {
+	out := runOK(t, "year", "--lat", "39.74", "--lon", "-104.99", "--year", "2028", "--tz", "America/Denver",
+		"--format", "json")
+	var rows []solar.DaySummary
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 366 {
+		t.Fatalf("got %d rows for leap year 2028, want 366", len(rows))
+	}
+	if got := rows[0].Date.Format("2006-01-02"); got != "2028-01-01" {
+		t.Errorf("first row %s, want 2028-01-01", got)
+	}
+}
+
+// main exits 0 on success and on -h, and 2 on any error. A flag error is
+// already on stderr from the flag package, so it is not printed again.
+func TestStatus(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		want       int
+		wantStderr string
+	}{
+		{"success", nil, 0, ""},
+		{"help", flag.ErrHelp, 0, ""},
+		{"flag error", flagError{errors.New("flag provided but not defined: -x")}, 2, ""},
+		{"other error", errors.New("bad --lat"), 2, "sun: bad --lat\n"},
+	}
+	for _, c := range cases {
+		var errb bytes.Buffer
+		if got := status(c.err, &errb); got != c.want {
+			t.Errorf("%s: status = %d, want %d", c.name, got, c.want)
+		}
+		if errb.String() != c.wantStderr {
+			t.Errorf("%s: stderr = %q, want %q", c.name, errb.String(), c.wantStderr)
+		}
+	}
+}
+
+// main runs os.Args through run and exits with the status of its error.
+func TestMainExitsWithStatusOfRun(t *testing.T) {
+	cases := []struct {
+		args                []string
+		want                int
+		wantOut, wantStderr string
+	}{
+		{[]string{"sun", "version"}, 0, "sun dev\n", ""},
+		{[]string{"sun", "bogus"}, 2, "", "sun: unknown command \"bogus\" (run \"sun help\")\n"},
+	}
+	for _, c := range cases {
+		stdout, stderr := redirect(t, &os.Stdout), redirect(t, &os.Stderr)
+		oldArgs, oldExit := os.Args, exit
+		got := -1
+		os.Args, exit = c.args, func(code int) { got = code }
+		main()
+		os.Args, exit = oldArgs, oldExit
+		if got != c.want {
+			t.Errorf("%v: exit status %d, want %d", c.args, got, c.want)
+		}
+		if out := stdout(); out != c.wantOut {
+			t.Errorf("%v: stdout = %q, want %q", c.args, out, c.wantOut)
+		}
+		if out := stderr(); out != c.wantStderr {
+			t.Errorf("%v: stderr = %q, want %q", c.args, out, c.wantStderr)
+		}
+	}
+}
+
+// redirect points *f at a temporary file until the returned function is
+// called, which restores *f and returns what was written.
+func redirect(t *testing.T, f **os.File) func() string {
+	t.Helper()
+	tmp, err := os.CreateTemp(t.TempDir(), "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := *f
+	*f = tmp
+	return func() string {
+		*f = old
+		b, err := os.ReadFile(tmp.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tmp.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+}
+
+// Every range a flag error states, "[lo, hi]", includes both limits; the
+// first value past either limit is rejected, naming the flag.
+func TestRangeLimitsAreInclusive(t *testing.T) {
+	cases := []struct {
+		ok, bad []string
+		flag    string
+	}{
+		{[]string{"now", "--lat", "90", "--lon", "180"}, []string{"now", "--lat", "90.000001", "--lon", "0"}, "--lat"},
+		{[]string{"now", "--lat", "-90", "--lon", "-180"},
+			[]string{"now", "--lat", "0", "--lon", "-180.000001"}, "--lon"},
+		{[]string{"night", "--elev", "90", "--n", "3"}, []string{"night", "--n", "2"}, "--n"},
+		{[]string{"night", "--elev", "-90", "--n", "100000"}, []string{"night", "--n", "100001"}, "--n"},
+		{[]string{"night", "--elev", "-90"}, []string{"night", "--elev", "-90.000001"}, "--elev"},
+		{[]string{"year", "--lat", "0", "--lon", "0", "--year", "1", "--format", "csv"},
+			[]string{"year", "--lat", "0", "--lon", "0", "--year", "-1"}, "--year"},
+		{[]string{"year", "--lat", "0", "--lon", "0", "--year", "9999", "--format", "csv"},
+			[]string{"year", "--lat", "0", "--lon", "0", "--year", "10000"}, "--year"},
+		{[]string{"path", "--lat", "0", "--lon", "0", "--step", "1m"},
+			[]string{"path", "--lat", "0", "--lon", "0", "--step", "59s"}, "--step"},
+	}
+	for _, c := range cases {
+		runOK(t, c.ok...)
+		if err := runErr(t, c.bad...); !strings.Contains(err.Error(), c.flag) {
+			t.Errorf("sun %s: error %q does not name %s", strings.Join(c.bad, " "), err, c.flag)
+		}
+	}
+}
+
+// An observer needs both coordinates; either one alone is an error.
+func TestLatAndLonAreBothRequired(t *testing.T) {
+	for _, args := range [][]string{{"now", "--lat", "10"}, {"now", "--lon", "10"}} {
+		if err := runErr(t, args...); err.Error() != "--lat and --lon are required" {
+			t.Errorf("sun %s: error %q", strings.Join(args, " "), err)
+		}
+	}
+}

@@ -1,0 +1,11 @@
+/* TEAM */
+Built by: gnomus.ai (AgenticWork LLC)
+Site: https://gnomus.ai
+GitHub: https://github.com/agentic-work
+Contact: contact@gnomus.ai
+
+/* SITE */
+Project: solar
+Language: Go
+Licence: MIT
+Source: https://github.com/agentic-work/solar

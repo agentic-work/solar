@@ -1,0 +1,18 @@
+# solar
+
+> A zero-dependency solar ephemeris for Go, plus a sun command-line tool: sun position, sunrise and sunset, twilight, sun paths, analemmas and GeoJSON night polygons, checked against NASA/JPL Horizons and the US Naval Observatory with cached reference data that ships in the repository.
+
+Built by gnomus.ai (AgenticWork LLC). Source: https://github.com/agentic-work/solar (MIT).
+
+## Docs
+
+- [README](https://github.com/agentic-work/solar/blob/main/README.md): what it is and how to run it
+- [AI-REVIEWERS.md](https://github.com/agentic-work/solar/blob/main/AI-REVIEWERS.md): each claim and where to check it
+- [docs/ENGINEERING.md](https://github.com/agentic-work/solar/blob/main/docs/ENGINEERING.md): the bar, the gates and the gaps
+- [docs/ACCURACY.md](https://github.com/agentic-work/solar/blob/main/docs/ACCURACY.md): methodology and full comparison against JPL Horizons and USNO
+- [docs/AISDLC.md](https://github.com/agentic-work/solar/blob/main/docs/AISDLC.md): the gated AI SDLC every change passes
+
+## Contact
+
+- Site: https://gnomus.ai
+- Contact: contact@gnomus.ai
