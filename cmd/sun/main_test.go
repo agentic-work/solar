@@ -563,3 +563,132 @@ func TestDateThatDoesNotExist(t *testing.T) {
 		t.Errorf("an impossible calendar date: error %q", err)
 	}
 }
+
+// dayRows returns the label and the first word after it (a clock time, on
+// the event rows) of each 'sun day' text row.
+func dayRows(t *testing.T, out string) (labels, clocks []string) {
+	t.Helper()
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		cols := strings.Split(line, "  ")
+		label := cols[0]
+		rest := strings.TrimSpace(strings.TrimPrefix(line, label))
+		labels, clocks = append(labels, label), append(clocks, strings.Fields(rest)[0])
+	}
+	return labels, clocks
+}
+
+func indexOf(t *testing.T, labels []string, label string) int {
+	t.Helper()
+	for i, l := range labels {
+		if l == label {
+			return i
+		}
+	}
+	t.Fatalf("no %q row in %v", label, labels)
+	return -1
+}
+
+// Without --tz the day is the observer's own: the whole-hour offset nearest
+// the longitude. It used to be the UTC day, which at Denver's longitude runs
+// from the afternoon to the next afternoon, so 'sun day' listed the sunset of
+// the evening before (02:31 UTC) below a sunrise nine hours after it.
+func TestDayWithoutTZUsesTheLongitudeZone(t *testing.T) {
+	out := runOK(t, "day", "--lat", "39.74", "--lon", "-104.99", "--date", "2026-06-21")
+	labels, clocks := dayRows(t, out)
+	if clocks[0] != "2026-06-21" || !strings.Contains(out, "2026-06-21 UTC-7") {
+		t.Errorf("want the day 2026-06-21 at UTC-7:\n%s", out)
+	}
+	// USNO, Denver 2026-06-21 at UTC-7: rise 04:32, set 19:31.
+	rise, set := indexOf(t, labels, "sunrise"), indexOf(t, labels, "sunset")
+	if !strings.HasPrefix(clocks[rise], "04:32:") || !strings.HasPrefix(clocks[set], "19:31:") {
+		t.Errorf("sunrise %s, sunset %s; want 04:32 and 19:31 (USNO)", clocks[rise], clocks[set])
+	}
+	for lon, want := range map[string]string{
+		"180": "UTC+12", "-180": "UTC-12", "7.4": " UTC\n", "7.6": "UTC+1", "-7.6": "UTC-1", "82.6": "UTC+6",
+	} {
+		if out := runOK(t, "day", "--lat", "0", "--lon", lon, "--date", "2026-06-21"); !strings.Contains(out, want) {
+			t.Errorf("--lon %s: want zone %q in the date row: %s", lon, want, strings.SplitN(out, "\n", 2)[0])
+		}
+	}
+}
+
+// path, year and analemma take the same default; now keeps UTC, because an
+// instant has no local day to get wrong.
+func TestDefaultZonePerCommand(t *testing.T) {
+	denver := []string{"--lat", "39.74", "--lon", "-104.99"}
+	firstCSV := func(args ...string) []string {
+		t.Helper()
+		recs, err := csv.NewReader(strings.NewReader(runOK(t, append(args, "--format", "csv")...))).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return recs[1]
+	}
+	if row := firstCSV(append([]string{"path", "--date", "2026-06-21"}, denver...)...); row[0] !=
+		"2026-06-21T00:00:00-07:00" {
+		t.Errorf("path: first sample %s, want local midnight at UTC-7", row[0])
+	}
+	if row := firstCSV(append([]string{"analemma", "--year", "2026"}, denver...)...); row[0] !=
+		"2026-01-01T12:00:00-07:00" {
+		t.Errorf("analemma: first sample %s, want 12:00 at UTC-7", row[0])
+	}
+	// 2026-01-01 at Denver: sunrise 14:21 UTC and sunset 23:46 UTC, which is 07:21 and 16:46 at UTC-7.
+	if row := firstCSV(append([]string{"year", "--year", "2026"}, denver...)...); row[0] != "2026-01-01" ||
+		!strings.HasPrefix(row[1], "07:21:") || !strings.HasPrefix(row[2], "16:4") {
+		t.Errorf("year: first row %v, want 2026-01-01 with sunrise 07:21 and sunset about 16:46", row)
+	}
+	out := runOK(t, append([]string{"now", "--time", "2026-06-21T18:00", "--format", "json"}, denver...)...)
+	if !strings.Contains(out, `"time": "2026-06-21T18:00:00Z"`) {
+		t.Errorf("now: a time with no zone is UTC unless --tz says otherwise: %s", out)
+	}
+}
+
+// The rows of 'sun day' are in the order the events happen. A dusk after
+// local midnight belongs to the evening before, and it used to be listed
+// last, under the sunset of the day, as if it were still to come.
+func TestDayRowsAreChronological(t *testing.T) {
+	for _, args := range [][]string{
+		// London, 2026-05-20: astronomical dusk at 00:15 BST, dawn at 01:37.
+		{"day", "--lat", "51.5", "--lon", "-0.12", "--date", "2026-05-20", "--tz", "Europe/London"},
+		// A UTC day at Denver: sunset 02:31, sunrise 11:32.
+		{"day", "--lat", "39.74", "--lon", "-104.99", "--date", "2026-06-21", "--tz", "UTC"},
+		{"day", "--lat", "39.74", "--lon", "-104.99", "--date", "2026-06-21", "--tz", "America/Denver"},
+		// Polar day and night: the rows with no time keep their places.
+		{"day", "--lat", "69.6492", "--lon", "18.9553", "--date", "2026-06-21", "--tz", "Europe/Oslo"},
+		{"day", "--lat", "69.6492", "--lon", "18.9553", "--date", "2026-12-21", "--tz", "Europe/Oslo"},
+	} {
+		labels, clocks := dayRows(t, runOK(t, args...))
+		prev := ""
+		for i, c := range clocks {
+			if labels[i] == "date" || labels[i] == "note" || labels[i] == "day length" || c == "--" {
+				continue
+			}
+			if c < prev {
+				t.Errorf("sun %s: %s at %s is listed after %s", strings.Join(args, " "), labels[i], c, prev)
+			}
+			prev = c
+		}
+		if labels[len(labels)-1] != "day length" {
+			t.Errorf("sun %s: last row is %q, want day length", strings.Join(args, " "), labels[len(labels)-1])
+		}
+	}
+	labels, clocks := dayRows(t, runOK(t, "day", "--lat", "51.5", "--lon", "-0.12", "--date", "2026-05-20",
+		"--tz", "Europe/London"))
+	dusk, dawn := indexOf(t, labels, "astronomical dusk"), indexOf(t, labels, "astronomical dawn")
+	if clocks[dusk] != "00:15:50" || clocks[dawn] != "01:37:43" || dusk != dawn-1 {
+		t.Errorf("London 2026-05-20: astronomical dusk %s (row %d), dawn %s (row %d); want 00:15:50 then 01:37:43",
+			clocks[dusk], dusk, clocks[dawn], dawn)
+	}
+	// On an ordinary day the order is the familiar one, and a missing event
+	// stays where it would have been.
+	labels, clocks = dayRows(t, runOK(t, "day", "--lat", "51.5", "--lon", "-0.12", "--date", "2026-06-21",
+		"--tz", "Europe/London"))
+	want := []string{"date", "astronomical dawn", "nautical dawn", "civil dawn", "sunrise", "golden hour ends",
+		"solar noon", "golden hour starts", "sunset", "civil dusk", "nautical dusk", "astronomical dusk", "day length"}
+	if strings.Join(labels, "|") != strings.Join(want, "|") {
+		t.Errorf("London midsummer rows:\n got %v\nwant %v", labels, want)
+	}
+	if clocks[1] != "--" || clocks[11] != "--" {
+		t.Errorf("London midsummer has no astronomical night: dawn %s, dusk %s", clocks[1], clocks[11])
+	}
+}

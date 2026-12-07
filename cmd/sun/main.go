@@ -108,6 +108,11 @@ type common struct {
 	lat, lon float64
 	tz       string
 	format   string
+	// localDay is set by the commands that work on a local calendar day, year
+	// or wall clock. Without --tz they use the observer's longitude zone, not
+	// UTC: a UTC day at 105 deg W runs from one local afternoon to the next,
+	// so it holds the sunset of one local day and the sunrise of the next.
+	localDay bool
 }
 
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
@@ -137,7 +142,12 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 func (c *common) register(fs *flag.FlagSet, formats string) {
 	fs.Float64Var(&c.lat, "lat", 0, "observer latitude in degrees, north positive")
 	fs.Float64Var(&c.lon, "lon", 0, "observer longitude in degrees, east positive")
-	fs.StringVar(&c.tz, "tz", "UTC", `IANA time zone for dates and output, e.g. "America/Denver", or "Local"`)
+	tzDefault := "UTC"
+	if c.localDay {
+		tzDefault = "the whole-hour offset nearest --lon, e.g. UTC-7 at 105 W"
+	}
+	fs.StringVar(&c.tz, "tz", "",
+		`IANA time zone for dates and output, e.g. "America/Denver", or "Local"; default `+tzDefault)
 	fs.StringVar(&c.format, "format", "text", "output format: "+formats)
 }
 
@@ -154,7 +164,25 @@ func (c *common) validate(fs *flag.FlagSet, allowed ...string) (*time.Location, 
 	if !slices.Contains(allowed, c.format) {
 		return nil, fmt.Errorf("--format %q: want one of %s", c.format, strings.Join(allowed, ", "))
 	}
-	return loadLocation(c.tz)
+	switch {
+	case c.tz != "":
+		return loadLocation(c.tz)
+	case c.localDay:
+		return longitudeZone(c.lon), nil
+	default:
+		return time.UTC, nil
+	}
+}
+
+// longitudeZone is the fixed zone a whole number of hours from UTC that is
+// nearest to local mean solar time at lon: 15 degrees to the hour. It is not
+// the civil zone, which --tz names, but its day is the observer's day.
+func longitudeZone(lon float64) *time.Location {
+	hours := int(math.Round(lon / 15))
+	if hours == 0 {
+		return time.UTC
+	}
+	return time.FixedZone(fmt.Sprintf("UTC%+d", hours), hours*3600)
 }
 
 // inRange rejects values outside [lo, hi]. strconv.ParseFloat accepts "NaN"
@@ -291,7 +319,7 @@ func cmdNow(args []string, stdout, stderr io.Writer, now time.Time) error {
 
 func cmdDay(args []string, stdout, stderr io.Writer, now time.Time) error {
 	fs := newFlagSet("day", stderr)
-	var c common
+	c := common{localDay: true}
 	c.register(fs, "text, json")
 	date := fs.String("date", "", "local calendar date YYYY-MM-DD in --tz; default today")
 	if err := parseFlags(fs, args); err != nil {
@@ -317,25 +345,54 @@ func cmdDay(args []string, stdout, stderr io.Writer, now time.Time) error {
 	case ev.PolarNight:
 		tw.row("note", "polar night: the sun does not rise")
 	}
-	tw.row("astronomical dawn", clock(ev.AstroDawn))
-	tw.row("nautical dawn", clock(ev.NauticalDawn))
-	tw.row("civil dawn", clock(ev.CivilDawn))
-	tw.row("sunrise", clock(ev.Sunrise))
-	tw.row("golden hour ends", clock(ev.GoldenAM))
-	tw.row("solar noon", fmt.Sprintf("%s  (elevation %s°, azimuth %s°)",
-		clock(ev.SolarNoon), f(ev.NoonElevation, 2), f(ev.NoonAzimuth, 2)))
-	tw.row("golden hour starts", clock(ev.GoldenPM))
-	tw.row("sunset", clock(ev.Sunset))
-	tw.row("civil dusk", clock(ev.CivilDusk))
-	tw.row("nautical dusk", clock(ev.NauticalDusk))
-	tw.row("astronomical dusk", clock(ev.AstroDusk))
+	for _, r := range chronological([]eventRow{
+		{label: "astronomical dawn", at: ev.AstroDawn},
+		{label: "nautical dawn", at: ev.NauticalDawn},
+		{label: "civil dawn", at: ev.CivilDawn},
+		{label: "sunrise", at: ev.Sunrise},
+		{label: "golden hour ends", at: ev.GoldenAM},
+		{label: "solar noon", at: ev.SolarNoon,
+			note: fmt.Sprintf("  (elevation %s°, azimuth %s°)", f(ev.NoonElevation, 2), f(ev.NoonAzimuth, 2))},
+		{label: "golden hour starts", at: ev.GoldenPM},
+		{label: "sunset", at: ev.Sunset},
+		{label: "civil dusk", at: ev.CivilDusk},
+		{label: "nautical dusk", at: ev.NauticalDusk},
+		{label: "astronomical dusk", at: ev.AstroDusk},
+	}) {
+		tw.row(r.label, clock(r.at)+r.note)
+	}
 	tw.row("day length", hm(ev.DayLength))
 	return tw.flush()
 }
 
+// eventRow is one line of the day table.
+type eventRow struct {
+	label string
+	at    time.Time // zero: the event does not happen that day
+	note  string
+	key   time.Time // sort key, set by chronological
+}
+
+// chronological sorts the rows of a day, given in the order of an ordinary
+// day, into the order the events happen. An evening event can fall after
+// local midnight and so on the next date: astronomical dusk at 00:15 in
+// London in May is the dusk of the evening before, and comes before that
+// day's dawn. A row with no time stays behind the row it followed.
+func chronological(rows []eventRow) []eventRow {
+	var last time.Time
+	for i := range rows {
+		if !rows[i].at.IsZero() {
+			last = rows[i].at
+		}
+		rows[i].key = last
+	}
+	slices.SortStableFunc(rows, func(a, b eventRow) int { return a.key.Compare(b.key) })
+	return rows
+}
+
 func cmdPath(args []string, stdout, stderr io.Writer, now time.Time) error {
 	fs := newFlagSet("path", stderr)
-	var c common
+	c := common{localDay: true}
 	c.register(fs, "text, csv, json")
 	date := fs.String("date", "", "local calendar date YYYY-MM-DD in --tz; default today")
 	step := fs.Duration("step", 30*time.Minute, "sample interval, e.g. 10m or 1h")
@@ -358,7 +415,7 @@ func cmdPath(args []string, stdout, stderr io.Writer, now time.Time) error {
 
 func cmdAnalemma(args []string, stdout, stderr io.Writer, now time.Time) error {
 	fs := newFlagSet("analemma", stderr)
-	var c common
+	c := common{localDay: true}
 	c.register(fs, "text, csv, json")
 	year := fs.Int("year", 0, "calendar year; default this year")
 	at := fs.String("clock", "12:00", "wall-clock time HH:MM in --tz")
@@ -404,7 +461,7 @@ func writeSamples(w io.Writer, format string, s []solar.Sample) error {
 
 func cmdYear(args []string, stdout, stderr io.Writer, now time.Time) error {
 	fs := newFlagSet("year", stderr)
-	var c common
+	c := common{localDay: true}
 	c.register(fs, "text, csv, json")
 	year := fs.Int("year", 0, "calendar year; default this year")
 	if err := parseFlags(fs, args); err != nil {

@@ -29,3 +29,16 @@ under Unreleased.
   used to be outside the day on some days that did contain one.
 - `sun day` and `sun path` reject a `--date` that a zone change deleted (`--date 2011-12-30 --tz Pacific/Apia`)
   instead of computing the day before.
+- **`sun day`, `path`, `year` and `analemma` without `--tz`** use the whole-hour offset nearest `--lon` (`UTC-7`
+  at 105 W) instead of UTC, and print times in it. With UTC, `sun day --lat 39.74 --lon -104.99` covered a day
+  that runs from one Denver afternoon to the next, and listed the previous evening's sunset under a sunrise nine
+  hours after it. Pass `--tz UTC` for the old behaviour. `sun now` still defaults to UTC.
+- `sun day` lists its rows in the order the events happen. A dusk after local midnight, which belongs to the
+  evening before, used to be listed last.
+
+### Documentation
+
+- `DayEvents` said `DayLength` equals `Sunset-Sunrise` on ordinary days. It does only when the sun rises and then
+  sets within the day. The docs now say that each event is the first of its kind on the calendar date, so an
+  evening event after local midnight is on the next date and precedes that date's morning events. The behaviour
+  is unchanged.

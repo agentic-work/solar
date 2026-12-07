@@ -153,6 +153,13 @@ Chile, the Azores) has no midnight that day, and `time.Date` resolves it to
 (+6°), `NoonElevation` and `NoonAzimuth`. `SolarNoon` is the meridian transit
 (hour angle 0), so `NoonAzimuth` is due south or due north.
 
+Each event is the first of its kind on that calendar date, as in an almanac.
+An evening event that falls after local midnight is therefore on the next
+date, ahead of that date's morning events (astronomical dusk at 00:15 and dawn
+at 01:37 in London in late May), so do not assume `Sunrise` is before
+`Sunset`. `DayLength` is the time the sun is up during the day, whatever the
+order.
+
 ### Polar day and polar night
 
 ```go
@@ -321,6 +328,13 @@ sun subsolar --time 2026-03-20T14:46:00Z
 Every command takes `-h`. Times accept RFC 3339 or `YYYY-MM-DDTHH:MM` in
 `--tz`; zone data is embedded, so `--tz` works on any OS and in scratch
 containers.
+
+Without `--tz`, `day`, `path`, `year` and `analemma` use the whole-hour offset
+nearest the longitude (`UTC-7` at 105° W), so the day computed is the
+observer's own day; that is local mean time to the hour, not the civil zone,
+so pass `--tz` for clock times people there would recognise. `now` uses UTC.
+`sun day` lists its rows in the order the events happen: a dusk that falls
+after local midnight belongs to the evening before and is listed first.
 
 ## Runnable programs in `examples/`
 

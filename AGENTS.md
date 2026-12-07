@@ -113,7 +113,17 @@ Generated, never edited by hand: `internal/accuracy/testdata/` (raw API response
    each response header, not from the request, so a mismatched or re-encoded cache file cannot silently pass.
    Thresholds are asserted in `internal/accuracy/accuracy_test.go:59` and `:80`.
 
-8. **The CLI is a function of its arguments, writers and clock** (`run`, `cmd/sun/main.go:77`). `run` takes
+8. **Events belong to the calendar date they happen on** (`crossing`, `events.go`). `Sunset` is the first
+   descent through -0.833 deg inside the local day and `Sunrise` the first ascent, so a sunset or dusk after
+   local midnight is on the next date and precedes that date's sunrise or dawn. Tradeoff: `Sunrise < Sunset` is
+   not guaranteed, in exchange for a table in which every event appears once, on its own date, which is how an
+   almanac lists them; pairing each sunrise with the sunset after it would drop the Tromso sunsets that fall
+   just after midnight in May and July. The CLI therefore sorts the rows of `sun day` by time (`chronological`,
+   `cmd/sun/main.go`), and without `--tz` works on the observer's longitude zone, not the UTC day
+   (`longitudeZone`), so that the default day is the observer's own (`TestEventsBelongToTheDateTheyHappenOn`,
+   `TestDayRowsAreChronological`, `TestDayWithoutTZUsesTheLongitudeZone`).
+
+9. **The CLI is a function of its arguments, writers and clock** (`run`, `cmd/sun/main.go:77`). `run` takes
    `args`, `stdout`, `stderr` and the current instant, and returns an error; there is no package-level clock to
    swap in tests. Flag values are checked for NaN as well as range (`inRange`, `cmd/sun/main.go:162`), stray
    positional arguments are rejected (`parseFlags`, `cmd/sun/main.go:126`), and every output path returns its

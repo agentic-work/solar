@@ -325,9 +325,19 @@ func (s *daySampler) sun() (rise, set event, length time.Duration, polarDay, pol
 // because a skipped midnight is an instant of the day before. All times are
 // in day.Location(); events that do not occur are the zero time.Time.
 //
-// DayLength is the total time the sun is above -0.833° during the day, which
-// equals Sunset-Sunrise on ordinary days, the length of the local day (24h,
-// or 23h/25h across a DST change) on polar day, and 0 on polar night.
+// Each event is the first crossing of its kind inside that day, so an event
+// belongs to the calendar date it happens on, as in an almanac. An evening
+// event that falls after local midnight is therefore on the next date's
+// Events, where it comes before the morning ones: astronomical dusk at 00:15
+// and dawn at 01:37 in London in late May, sunset at 00:03 and sunrise at
+// 01:17 in Tromso in mid May, and every day when the zone is far from local
+// solar time (a UTC day in Denver holds the sunset of one local evening and
+// the sunrise of the next morning). Do not assume Sunrise is before Sunset.
+//
+// DayLength is the total time the sun is above -0.833° during the day. That
+// is Sunset-Sunrise when the sun rises and then sets within the day, the
+// length of the local day (24h, or 23h/25h across a DST change) on polar day,
+// and 0 on polar night.
 func DayEvents(day time.Time, lat, lon float64) Events {
 	start, end := dayBounds(day)
 	var s daySampler
@@ -357,8 +367,9 @@ func DayEvents(day time.Time, lat, lon float64) Events {
 // Crossings returns the first instants during the local calendar day
 // containing day at which the sun's geometric elevation rises through, and
 // falls through, elevationDeg. Either is the zero time.Time when that
-// crossing does not happen that day. It runs the same search as DayEvents,
-// so Crossings(day, lat, lon, -6) equals (CivilDawn, CivilDusk).
+// crossing does not happen that day, and down is before up when the descent
+// comes first (see DayEvents). It runs the same search as DayEvents, so
+// Crossings(day, lat, lon, -6) equals (CivilDawn, CivilDusk).
 func Crossings(day time.Time, lat, lon, elevationDeg float64) (up, down time.Time) {
 	start, end := dayBounds(day)
 	var s daySampler

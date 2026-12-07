@@ -896,3 +896,36 @@ func TestSolarNoonIsTheFirstTransitOfALongDay(t *testing.T) {
 		t.Errorf("SolarNoon %v, want the first transit, within a minute after %v", ev.SolarNoon, transits[0])
 	}
 }
+
+// An event belongs to the calendar date it happens on. The doc comment used
+// to say DayLength equals Sunset-Sunrise on ordinary days, which is false
+// whenever the descent comes first: then Sunset-Sunrise is negative, and
+// DayLength is still the time the sun is up during the day.
+func TestEventsBelongToTheDateTheyHappenOn(t *testing.T) {
+	// A UTC day at Denver runs from 17:00 to 17:00 local standard time.
+	day := time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC)
+	start, end := dayBounds(day)
+	ev := DayEvents(day, 39.74, -104.99)
+	// USNO has Denver's sunrise on 2026-06-21 at 04:32 UTC-7, which is 11:32 UTC. The sunset in this
+	// UTC day is the one of the local evening before, 19:31 UTC-7 by this library.
+	near(t, "Sunset", ev.Sunset, time.Date(2026, 6, 21, 2, 31, 0, 0, time.UTC), usnoTol)
+	near(t, "Sunrise", ev.Sunrise, time.Date(2026, 6, 21, 11, 32, 0, 0, time.UTC), usnoTol)
+	if up := ev.Sunset.Sub(start) + end.Sub(ev.Sunrise); absDur(ev.DayLength-up) > 2*time.Second {
+		t.Errorf("DayLength = %v, want the time the sun is up in the day, %v", ev.DayLength, up)
+	}
+	if ev.PolarDay || ev.PolarNight {
+		t.Errorf("unexpected polar flags: %+v", ev)
+	}
+
+	// London, 2026-05-20: the astronomical dusk of the evening before falls at
+	// 00:15 BST, and dawn follows at 01:37.
+	london := mustLoc(t, "Europe/London")
+	ev = DayEvents(at(london, 2026, 5, 20, 12, 0), 51.5, -0.12)
+	near(t, "AstroDusk", ev.AstroDusk, at(london, 2026, 5, 20, 0, 16), time.Minute)
+	near(t, "AstroDawn", ev.AstroDawn, at(london, 2026, 5, 20, 1, 38), time.Minute)
+	up, down := Crossings(at(london, 2026, 5, 20, 12, 0), 51.5, -0.12, astroElev)
+	if !up.Equal(ev.AstroDawn) || !down.Equal(ev.AstroDusk) || !down.Before(up) {
+		t.Errorf("Crossings(-18) = %v, %v; want DayEvents' dawn %v and the earlier dusk %v",
+			up, down, ev.AstroDawn, ev.AstroDusk)
+	}
+}

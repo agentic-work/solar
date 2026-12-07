@@ -3,7 +3,10 @@ package solar
 import "time"
 
 // Events are the notable sun times for one local calendar day. Zero time.Time
-// means the event does not occur that day (polar day/night).
+// means the event does not occur that day (polar day/night). Each time is the
+// first such event on that calendar date, so a dusk or sunset that falls after
+// local midnight is on the next date's Events and precedes its dawn or
+// sunrise; DayEvents has examples.
 type Events struct {
 	Date          time.Time     `json:"date"` // start of the local date: midnight unless a zone change skipped it
 	SolarNoon     time.Time     `json:"solarNoon"`
