@@ -394,3 +394,64 @@ func redirect(t *testing.T, f **os.File) func() string {
 		return string(b)
 	}
 }
+
+// counted is a body of n zero bytes that records how many were read.
+type counted struct {
+	n, read int64
+}
+
+func (c *counted) Read(p []byte) (int, error) {
+	if c.read >= c.n {
+		return 0, io.EOF
+	}
+	k := min(int64(len(p)), c.n-c.read)
+	clear(p[:k])
+	c.read += k
+	return int(k), nil
+}
+
+func (c *counted) Close() error { return nil }
+
+// A response is read up to a fixed size and no further: a server, proxy or
+// redirect target that streams a huge body cannot fill memory and then the
+// cache directory. The largest real response is under 30 kB.
+func TestFetchOneRefusesAnOversizedBody(t *testing.T) {
+	serve := func(b *counted) *http.Client {
+		return fakeFetcher(time.Nanosecond, func(*http.Request) (*http.Response, error) {
+			return response(http.StatusOK, b), nil
+		}).client
+	}
+	huge := &counted{n: 3 * maxResponseBytes}
+	got, err := fetchOne(context.Background(), serve(huge), "https://example.org/")
+	if err == nil || !strings.Contains(err.Error(), "larger than 4194304 bytes") {
+		t.Errorf("a %d byte body: %d bytes returned, err = %v; want it refused", huge.n, len(got), err)
+	}
+	if huge.read != maxResponseBytes+1 {
+		t.Errorf("read %d bytes of the oversized body, want to stop at %d", huge.read, maxResponseBytes+1)
+	}
+	// A failing status with an endless body is cut off the same way.
+	huge = &counted{n: 3 * maxResponseBytes}
+	client := fakeFetcher(time.Nanosecond, func(*http.Request) (*http.Response, error) {
+		return response(http.StatusBadGateway, huge), nil
+	}).client
+	if _, err := fetchOne(context.Background(), client, "https://example.org/"); err == nil ||
+		huge.read > maxResponseBytes+1 {
+		t.Errorf("a 502 with a %d byte body: err = %v after reading %d bytes", huge.n, err, huge.read)
+	}
+	// The limit itself is allowed.
+	exact := &counted{n: maxResponseBytes}
+	if got, err := fetchOne(context.Background(), serve(exact), "https://example.org/"); err != nil ||
+		len(got) != maxResponseBytes {
+		t.Errorf("a body of exactly the limit: %d bytes, err = %v", len(got), err)
+	}
+	// Every cached response is far below it.
+	man, err := loadManifest("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range man {
+		if e.Bytes > maxResponseBytes/100 {
+			t.Errorf("%s is %d bytes: the limit of %d leaves little room", e.File, e.Bytes, maxResponseBytes)
+		}
+	}
+}

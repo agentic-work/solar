@@ -208,6 +208,12 @@ func writeManifest(path string, man []ManifestEntry) error {
 	return errors.Join(enc.Encode(man), f.Close())
 }
 
+// maxResponseBytes is the most fetchOne reads of one response. The responses
+// are a few tens of kilobytes; without a limit a server, proxy or redirect
+// target that streams a huge body within the client's timeout would be read
+// into memory whole and then written into the cache directory.
+const maxResponseBytes = 4 << 20
+
 func fetchOne(ctx context.Context, client *http.Client, u string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -219,9 +225,14 @@ func fetchOne(ctx context.Context, client *http.Client, u string) ([]byte, error
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	// One byte past the limit is enough to tell a response of exactly the
+	// limit from a larger one.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(body) > maxResponseBytes {
+		return nil, fmt.Errorf("HTTP %d: response larger than %d bytes", resp.StatusCode, maxResponseBytes)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d: %.300s", resp.StatusCode, body)
