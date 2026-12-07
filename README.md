@@ -435,9 +435,12 @@ refraction, azimuth conventions, a Horizons spot check, a 100,000-point
 randomised range sweep, DST days in New York, polar day and night in Tromsø,
 a sunrise that lasts under one sample step, a sub-step dip below the horizon
 just after and just before local midnight, the deleted Apia calendar day,
+days whose local midnight a zone change skipped or repeated, a year in every
+such zone, the meridian transit at the poles and at the antimeridian,
 zero allocations in `DayEvents` on days up to 26 h, a 48 h local day, the
 equator at equinox, terminator points lying on the elevation contour, night
-polygons over a lat/lon grid, and antimeridian splitting. `FuzzDayEvents`
+polygons over a lat/lon grid, antimeridian splitting, the limits on sampling
+arguments, and the JSON form of a day with missing events. `FuzzDayEvents`
 checks that any instant from 1800 to 2200, at any place, in zones with unusual
 histories, gives a coherent day. Statement coverage is 100 % for the library,
 the CLI and the accuracy harness, and CI fails below it. CI also runs mutation

@@ -17,7 +17,7 @@ A zero-dependency solar ephemeris for Go, plus a `sun` command-line tool: sun po
 | The reference data is the raw API responses, reproducible offline | `internal/accuracy/testdata/manifest.json`, `TestManifestProvenance`, `TestReadCachedRejectsSizeMismatch` |
 | No dependencies outside the Go standard library | `go.mod` |
 | `DayEvents` makes no heap allocation on local days up to 26 h, on Linux, macOS and Windows | `events_test.go` (`TestDayEventsDoesNotAllocate`, `TestDayEventsAllocatesOnlyPast26Hours`) |
-| DST days, polar day and night, deleted calendar days and a 48 h local day are handled | `events_test.go`, `FuzzDayEvents` |
+| DST days, skipped and repeated local midnights, polar day and night, deleted calendar days and a 48 h local day are handled | `events_test.go`, `FuzzDayEvents` |
 | 100% statement coverage in the library, `cmd/sun` and `internal/accuracy`, nothing excluded | `scripts/check-coverage.sh`, `docs/ENGINEERING.md` |
 | Mutation testing (gremlins, every mutator) on every pull request, failing below a score of 85% (measured 86.15%; not-covered mutants count as undetected) | `scripts/check-mutation.sh`, `scripts/mutation-score.mjs`, `docs/ENGINEERING.md` |
 | Every change passes a gated AI SDLC: change record, agent-content policy, secret scan, supply chain, build and test, release gate | `.github/workflows/aisdlc.yml`, `docs/AISDLC.md` |

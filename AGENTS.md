@@ -51,16 +51,16 @@ Generated, never edited by hand: `internal/accuracy/testdata/` (raw API response
 
 ## Key design decisions
 
-1. **Bracket, refine extrema, then bisect** (`daySampler.reset`, `events.go:129-159`; `extremum`,
-   `events.go:167-189`). Elevation is sampled every 10 min across the local day, plus one sample a step outside
-   each end. Each sampled local extremum is refined by golden-section search (`events.go:167`) and inserted as a
+1. **Bracket, refine extrema, then bisect** (`daySampler.reset`, `events.go:163-193`; `extremum`,
+   `events.go:201-223`). Elevation is sampled every 10 min across the local day, plus one sample a step outside
+   each end. Each sampled local extremum is refined by golden-section search (`events.go:201`) and inserted as a
    knot, which makes elevation monotonic between knots, so each threshold crossing is a sign change and bisection
-   (`root`, `events.go:193`, at most 10 halvings to 1 s) finds it. Tradeoff: about 300 `Compute` calls per day
+   (`root`, `events.go:227`, at most 10 halvings to 1 s) finds it. Tradeoff: about 300 `Compute` calls per day
    instead of a closed-form hour-angle formula, in exchange for correct results at polar latitudes and on DST
    days, where the closed form needs special cases. The refinement step exists because a sun that clears a
    threshold for less than one sample step would otherwise be missed (`TestDayEventsGrazingSunrise`,
-   `events_test.go:283`); the out-of-day samples cover the same case when the extremum falls in the first or last
-   step of the day (`TestDayEventsGrazingAtMidnight`, `events_test.go:318`).
+   `events_test.go:287`); the out-of-day samples cover the same case when the extremum falls in the first or last
+   step of the day (`TestDayEventsGrazingAtMidnight`, `events_test.go:322`).
 
 2. **Search on the local calendar day, not a UTC day** (`dayBounds`, `dateStart`, `events.go`). A day runs from
    the first instant that carries its date to the first instant of the next date that exists, so DST days are 23
@@ -73,17 +73,17 @@ Generated, never edited by hand: `internal/accuracy/testdata/` (raw API response
    ends in every zone; it used to feed each day's end back in as the next start, which never advanced past a
    skipped midnight (`TestYearMidnightGapZones`, `TestYearEndsOnDeletedDay`).
 
-3. **`DayEvents` allocates only on local days longer than 26 h** (`knotBuf`, `events.go:26-32`; `daySampler`,
-   `events.go:91-104`; `push`, `events.go:115-126`; `DayEvents`, `events.go:262`). The knots live in a fixed
+3. **`DayEvents` allocates only on local days longer than 26 h** (`knotBuf`, `events.go:32-38`; `daySampler`,
+   `events.go:125-138`; `push`, `events.go:149-160`; `DayEvents`, `events.go:341`). The knots live in a fixed
    160-entry array inside `daySampler`, which callers declare as a local and `reset` in place, so the knots never
    travel as a slice whose stack placement escape analysis would have to prove (with a borrowed slice it decides
    differently per platform). The array holds any day up to 26 h at the 10 min step, so ordinary, 23 h and 25 h
    days make no heap allocation. A longer local day exists in tzdata only in historic local-mean-time changes
    (America/Sitka's day of about 48 h in 1867); there `push` moves the knots to `daySampler.spill` and the call
-   allocates. The sampler also returns offsets (`event`, `events.go:63`) rather than `time.Time` values because
+   allocates. The sampler also returns offsets (`event`, `events.go:97`) rather than `time.Time` values because
    escape analysis is not field-sensitive and a `time.Time` carries a `*Location`, which would drag the knots to
    the heap. Tradeoff: a slightly less direct internal API. Asserted by `TestDayEventsDoesNotAllocate`
-   (`events_test.go:421`), `TestDayEventsAllocatesOnlyPast26Hours` (`events_test.go:600`), which CI runs on
+   (`events_test.go:425`), `TestDayEventsAllocatesOnlyPast26Hours` (`events_test.go:638`), which CI runs on
    Linux, macOS and Windows, and `BenchmarkDayEvents`.
 
 4. **Thresholds are applied to geometric elevation** (`events.go:8-15`, the threshold constants). Sunrise uses
@@ -100,17 +100,17 @@ Generated, never edited by hand: `internal/accuracy/testdata/` (raw API response
    days at the antimeridian in June and December), the nearest one, which is outside the day
    (`TestSolarNoonIsInsideTheDayThatHasATransit`).
 
-6. **Night polygons are solved per meridian in closed form** (`geometry.go:90-162`). On each meridian the
+6. **Night polygons are solved per meridian in closed form** (`geometry.go:110-183`). On each meridian the
    boundary is `sin h = R cos(phi - a)`; rings close along +/-89.9 deg because Web Mercator cannot draw the poles.
    When the night region contains no pole the code falls back to the small circle around the antisolar point
-   (`nightCap`, `geometry.go:178`), clipped at the antimeridian with Sutherland-Hodgman (`clipX`,
-   `geometry.go:210`) and forced counter-clockwise per RFC 7946 (`makeCCW`, `geometry.go:246`). Tradeoff: planar
+   (`nightCap`, `geometry.go:199`), clipped at the antimeridian with Sutherland-Hodgman (`clipX`,
+   `geometry.go:231`) and forced counter-clockwise per RFC 7946 (`makeCCW`, `geometry.go:267`). Tradeoff: planar
    rings in lon/lat rather than geodesic edges; tested against a 2 deg grid of point-in-polygon checks
    (`geometry_test.go:137`, `geometry_test.go:154`).
 
 7. **Accuracy is measured against cached raw references** (`internal/accuracy/main.go`). Responses are stored
    unmodified with their request URLs and byte sizes; each file is rejected if its size differs from the manifest
-   (`readCached`, `internal/accuracy/main.go:247`), and parsing reads observer coordinates and refraction mode from
+   (`readCached`, `internal/accuracy/main.go:258`), and parsing reads observer coordinates and refraction mode from
    each response header, not from the request, so a mismatched or re-encoded cache file cannot silently pass.
    Thresholds are asserted in `internal/accuracy/accuracy_test.go:59` and `:80`.
 
@@ -124,20 +124,20 @@ Generated, never edited by hand: `internal/accuracy/testdata/` (raw API response
    (`longitudeZone`), so that the default day is the observer's own (`TestEventsBelongToTheDateTheyHappenOn`,
    `TestDayRowsAreChronological`, `TestDayWithoutTZUsesTheLongitudeZone`).
 
-9. **The CLI is a function of its arguments, writers and clock** (`run`, `cmd/sun/main.go:77`). `run` takes
+9. **The CLI is a function of its arguments, writers and clock** (`run`, `cmd/sun/main.go:118`). `run` takes
    `args`, `stdout`, `stderr` and the current instant, and returns an error; there is no package-level clock to
-   swap in tests. Flag values are checked for NaN as well as range (`inRange`, `cmd/sun/main.go:162`), stray
-   positional arguments are rejected (`parseFlags`, `cmd/sun/main.go:126`), and every output path returns its
+   swap in tests. Flag values are checked for NaN as well as range (`inRange`, `cmd/sun/main.go:231`), stray
+   positional arguments are rejected (`parseFlags`, `cmd/sun/main.go:172`), and every output path returns its
    write error (`TestWriteErrorsPropagate`). Flag parse errors are printed once, by the flag package
    (`flagError`, `TestBadFlagReportedOnce`).
 
 ## Where the hardest engineering is
 
-- `daySampler.reset` and `crossing` (`events.go:129-230`): keeping every crossing bracketed (grazing suns, polar
+- `daySampler.reset` and `crossing` (`events.go:163-264`): keeping every crossing bracketed (grazing suns, polar
   day/night, 23/25 h days, the 48 h Sitka day) with bounded work.
-- `nightSweep` (`geometry.go:107`): the case where both poles are dark (`|decl| < h`), where the day cap touches no
+- `nightSweep` (`geometry.go:128`): the case where both poles are dark (`|decl| < h`), where the day cap touches no
   pole and the two night rings must meet without a seam.
-- `nightCap` / `clipX` (`geometry.go:178-236`): unwrapping a small circle's longitudes and splitting it at the
+- `nightCap` / `clipX` (`geometry.go:199-257`): unwrapping a small circle's longitudes and splitting it at the
   antimeridian into two valid rings.
 - `internal/accuracy/main.go`: separating model differences (parallax, below-horizon refraction) from errors,
   documented in `docs/ACCURACY.md`.
@@ -190,10 +190,12 @@ README claim to evidence:
 | `DayEvents` allocates nothing on days up to 26 h, DST days included | `TestDayEventsDoesNotAllocate`, `TestDayEventsAllocatesOnlyPast26Hours` |
 | Sub-step sunrises and dips are not missed | `TestDayEventsGrazingSunrise`, `TestDayEventsGrazingAtMidnight` |
 | Any instant 1800-2200 in any zone gives a coherent day | `FuzzDayEvents` (30 s in CI), `TestDayEventsLongLocalDay` |
+| `Year` ends, one row per date, where a zone skips or repeats midnight | `TestYearMidnightGapZones`, `TestDayBoundsMidnightGap`, `TestDayBoundsRepeatedMidnight` |
+| Sampling arguments cannot exhaust memory | `TestSamplingArgumentsAreBounded`, `TestFetchOneRefusesAnOversizedBody` |
 | Cached references are the raw responses | `TestManifestProvenance`, `TestReadCachedRejectsSizeMismatch` |
 | Safe for concurrent use | `TestConcurrentUse` under `-race` |
 | Night rings closed, CCW, no antimeridian jumps | `geomCheckRings` in `geometry_test.go` |
-| Zone data embedded in the CLI | `_ "time/tzdata"` import in `cmd/sun/main.go:28` |
+| Zone data embedded in the CLI | `_ "time/tzdata"` import in `cmd/sun/main.go:29` |
 | Cost of a day / a year | `BenchmarkDayEvents`, `BenchmarkYear` (timings are hardware- and load-dependent and not asserted) |
 
 ## Out of scope
