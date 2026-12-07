@@ -9,9 +9,10 @@ import (
 // Mercator cannot represent +/-90.
 const poleClamp = 89.9
 
-// Path samples the sun every step from local midnight of day's calendar date
-// (in day.Location()) through the next local midnight, inclusive. Elevation is
-// refraction-corrected. A non-positive step returns nil.
+// Path samples the sun every step from the start of day's calendar date (in
+// day.Location()) through the start of the next, inclusive: the same local
+// day DayEvents searches. Elevation is refraction-corrected. A non-positive
+// step returns nil.
 func Path(day time.Time, lat, lon float64, step time.Duration) []Sample {
 	if step <= 0 {
 		return nil

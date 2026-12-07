@@ -61,11 +61,16 @@ Generated, never edited by hand: `internal/accuracy/testdata/` (raw API response
    `events_test.go:283`); the out-of-day samples cover the same case when the extremum falls in the first or last
    step of the day (`TestDayEventsGrazingAtMidnight`, `events_test.go:318`).
 
-2. **Search on the local calendar day, not a UTC day** (`dayBounds`, `events.go:40`). It returns local midnight
-   to the next local midnight, so DST days are 23 or 25 h and a calendar day deleted by a zone change
-   (Pacific/Apia 2011-12-30) is skipped instead of producing a 0 h day or a duplicate row
-   (`TestDeletedCalendarDay`, `events_test.go:368`). `Year` advances from one day's end to the next day's start
-   (`events.go:320`) rather than adding to the day-of-month.
+2. **Search on the local calendar day, not a UTC day** (`dayBounds`, `dateStart`, `events.go`). A day runs from
+   the first instant that carries its date to the first instant of the next date that exists, so DST days are 23
+   or 25 h and a calendar day deleted by a zone change (Pacific/Apia 2011-12-30) is skipped instead of producing
+   a 0 h day or a duplicate row (`TestDeletedCalendarDay`). That instant is local midnight unless a zone change
+   skipped or repeated it: `time.Date` resolves a skipped midnight west of UTC to 23:00 the evening before
+   (America/Havana, America/Santiago, Atlantic/Azores on the day DST starts) and a repeated one east of UTC to
+   its second occurrence (Asia/Amman until 2021), and `dateStart` corrects both (`TestDayBoundsMidnightGap`,
+   `TestDayBoundsRepeatedMidnight`). `Year` counts calendar days and takes each day from its local noon, so it
+   ends in every zone; it used to feed each day's end back in as the next start, which never advanced past a
+   skipped midnight (`TestYearMidnightGapZones`, `TestYearEndsOnDeletedDay`).
 
 3. **`DayEvents` allocates only on local days longer than 26 h** (`knotBuf`, `events.go:26-32`; `daySampler`,
    `events.go:91-104`; `push`, `events.go:115-126`; `DayEvents`, `events.go:262`). The knots live in a fixed

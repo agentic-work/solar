@@ -5,7 +5,7 @@ import "time"
 // Events are the notable sun times for one local calendar day. Zero time.Time
 // means the event does not occur that day (polar day/night).
 type Events struct {
-	Date          time.Time     `json:"date"` // local midnight
+	Date          time.Time     `json:"date"` // start of the local date: midnight unless a zone change skipped it
 	SolarNoon     time.Time     `json:"solarNoon"`
 	Sunrise       time.Time     `json:"sunrise"` // upper limb at -0.833 deg
 	Sunset        time.Time     `json:"sunset"`
@@ -33,7 +33,7 @@ type Sample struct {
 
 // DaySummary is one row of a yearly table.
 type DaySummary struct {
-	Date          time.Time     `json:"date"`
+	Date          time.Time     `json:"date"` // first instant of the local date, as in Events
 	Sunrise       time.Time     `json:"sunrise"`
 	Sunset        time.Time     `json:"sunset"`
 	SolarNoon     time.Time     `json:"solarNoon"`
