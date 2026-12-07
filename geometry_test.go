@@ -357,6 +357,16 @@ func TestNightSweepDegenerateMeridianOnContour(t *testing.T) {
 // request cannot make the library allocate without limit. A 1 ns step used to
 // panic in makeslice, a 1 us step asked for 3.5 TB, and n = math.MaxInt
 // overflowed n+1.
+// closedRing reports whether a ring ends where it starts. The last index is
+// computed here, at run time: indexing with the constant maxRingPoints makes
+// the arm64 assembler of Go 1.27.1 fail ("constant is not in pool"), and so
+// does letting the compiler inline this and work the length out again.
+//
+//go:noinline
+func closedRing(ring [][2]float64) bool {
+	return len(ring) > 1 && ring[0] == ring[len(ring)-1]
+}
+
 func TestSamplingArgumentsAreBounded(t *testing.T) {
 	day := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
 	for _, step := range []time.Duration{time.Nanosecond, time.Microsecond, time.Second - 1, 0, -time.Hour} {
@@ -369,7 +379,7 @@ func TestSamplingArgumentsAreBounded(t *testing.T) {
 	}
 	for _, n := range []int{maxRingPoints + 1, math.MaxInt} {
 		ring := Terminator(day, 0, n)
-		if len(ring) != maxRingPoints+1 || ring[0] != ring[maxRingPoints] {
+		if len(ring) != maxRingPoints+1 || !closedRing(ring) {
 			t.Fatalf("Terminator(n=%d): %d points, want a closed ring of %d", n, len(ring), maxRingPoints+1)
 		}
 		// At a solstice the night is one ring: a boundary point per meridian
