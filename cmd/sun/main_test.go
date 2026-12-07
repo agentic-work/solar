@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -720,5 +721,98 @@ func TestNightAtMinus90IsEmpty(t *testing.T) {
 	out := runOK(t, "night", "--time", "2026-03-20T12:00:00Z", "--elev", "-90", "--n", "4")
 	if !strings.Contains(out, `"geometry":{"type":"MultiPolygon","coordinates":[]}`) {
 		t.Errorf("night --elev -90: %s", out)
+	}
+}
+
+// An explicit --year 0 is out of range, like any other year below 1. It used
+// to be taken for "flag not given" and replaced by the current year, with
+// exit status 0.
+func TestYearZeroIsRejected(t *testing.T) {
+	for _, cmd := range []string{"year", "analemma"} {
+		err := runErr(t, cmd, "--lat", "51.5", "--lon", "0", "--year", "0")
+		if want := "--year 0 out of range [1, 9999]"; err.Error() != want {
+			t.Errorf("sun %s --year 0: error %q, want %q", cmd, err, want)
+		}
+		// With no --year it is still the current year of the injected clock.
+		out := runOK(t, cmd, "--lat", "51.5", "--lon", "0", "--format", "csv")
+		if !strings.Contains(out, "\n2026-01-01") {
+			t.Errorf("sun %s with no --year: %.80s", cmd, out)
+		}
+	}
+}
+
+// The algorithm is meant for 1800-2200. A year outside it still computes,
+// with one warning on stderr; a year inside it prints none.
+func TestWarnsOutsideTheSupportedYears(t *testing.T) {
+	obs := []string{"--lat", "0", "--lon", "0"}
+	cases := []struct {
+		args []string
+		year string // "" for no warning
+	}{
+		{append([]string{"year", "--year", "5", "--format", "csv"}, obs...), "5"},
+		{append([]string{"year", "--year", "1799", "--format", "csv"}, obs...), "1799"},
+		{append([]string{"year", "--year", "1800", "--format", "csv"}, obs...), ""},
+		{append([]string{"year", "--year", "2200", "--format", "csv"}, obs...), ""},
+		{append([]string{"year", "--year", "2201", "--format", "csv"}, obs...), "2201"},
+		{append([]string{"analemma", "--year", "9000", "--format", "csv"}, obs...), "9000"},
+		{append([]string{"analemma", "--year", "2026", "--format", "csv"}, obs...), ""},
+		{append([]string{"day", "--date", "1066-10-14"}, obs...), "1066"},
+		{append([]string{"day", "--date", "2026-06-21"}, obs...), ""},
+		{append([]string{"path", "--date", "2500-01-01"}, obs...), "2500"},
+		{append([]string{"now", "--time", "0001-01-01T00:00:00Z"}, obs...), "1"},
+		{append([]string{"now", "--time", "2026-01-01T00:00:00Z"}, obs...), ""},
+		{[]string{"night", "--time", "2300-06-21T00:00:00Z", "--n", "4"}, "2300"},
+		{[]string{"subsolar", "--time", "1700-06-21T00:00:00Z"}, "1700"},
+		{[]string{"subsolar"}, ""},
+	}
+	for _, c := range cases {
+		var out, errb bytes.Buffer
+		if err := run(c.args, &out, &errb, testNow); err != nil {
+			t.Fatalf("sun %s: %v", strings.Join(c.args, " "), err)
+		}
+		want := ""
+		if c.year != "" {
+			want = "sun: warning: year " + c.year + " is outside 1800-2200, the range the algorithm is meant for\n"
+		}
+		if errb.String() != want {
+			t.Errorf("sun %s: stderr %q, want %q", strings.Join(c.args, " "), errb.String(), want)
+		}
+		if out.Len() == 0 {
+			t.Errorf("sun %s: no output", strings.Join(c.args, " "))
+		}
+	}
+}
+
+// 'sun version' names the build. A binary from 'go install ...@v1.2.3' or a
+// plain 'go build' has no -ldflags stamp, and used to print "sun dev".
+func TestBuildVersion(t *testing.T) {
+	info := func(main string, settings ...debug.BuildSetting) func() (*debug.BuildInfo, bool) {
+		return func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{Main: debug.Module{Version: main}, Settings: settings}, true
+		}
+	}
+	rev := debug.BuildSetting{Key: "vcs.revision", Value: "508bb746bb16aaaabbbbccccddddeeeeffff0000"}
+	cases := []struct {
+		name    string
+		stamped string
+		read    func() (*debug.BuildInfo, bool)
+		want    string
+	}{
+		{"an -ldflags stamp wins", "v9.9.9", info("v1.2.3"), "v9.9.9"},
+		{"go install module@version", "dev", info("v1.2.3"), "v1.2.3"},
+		{"a pseudo-version from a checkout", "dev", info("v0.0.0-20261206142403-508bb746bb16+dirty", rev),
+			"v0.0.0-20261206142403-508bb746bb16+dirty"},
+		{"a toolchain that only records the commit", "dev",
+			info("(devel)", debug.BuildSetting{Key: "vcs", Value: "git"}, rev), "dev+508bb746bb16"},
+		{"a short revision is used whole", "dev", info("", debug.BuildSetting{Key: "vcs.revision", Value: "abc"}),
+			"dev+abc"},
+		{"no version and no commit", "dev", info("(devel)", debug.BuildSetting{Key: "vcs", Value: "git"}), "dev"},
+		{"a test binary", "dev", info(""), "dev"},
+		{"no build information", "dev", func() (*debug.BuildInfo, bool) { return nil, false }, "dev"},
+	}
+	for _, c := range cases {
+		if got := buildVersion(c.stamped, c.read); got != c.want {
+			t.Errorf("%s: buildVersion = %q, want %q", c.name, got, c.want)
+		}
 	}
 }

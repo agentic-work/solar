@@ -355,6 +355,12 @@ so pass `--tz` for clock times people there would recognise. `now` uses UTC.
 `sun day` lists its rows in the order the events happen: a dusk that falls
 after local midnight belongs to the evening before and is listed first.
 
+A date or year outside 1800-2200, the range the algorithm is meant for, still
+computes, with one warning line on stderr. `sun version` prints the module
+version the binary was built from (`go install ...@v1.2.3` prints `v1.2.3`; a
+build from a checkout prints its pseudo-version or commit), which is the
+version to quote in a bug report.
+
 ## Runnable programs in `examples/`
 
 | Program | What it shows |

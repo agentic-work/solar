@@ -15,9 +15,12 @@ under Unreleased.
   carries its date, which is 01:00 on that day.
 - `sun day` and `sun path` printed the previous day for a `--date` whose midnight does not exist
   (`--date 2026-09-06 --tz America/Santiago` gave 2026-09-05).
-
 - `Path` with a step of 1 ns, and `Terminator` or `NightPolygon` with a huge `n`, panicked in `makeslice` or
   asked for more memory than exists. See the limits under Changed.
+- `sun year --year 0` and `sun analemma --year 0` printed the current year with exit status 0. An explicit 0 is
+  now out of range, like -1.
+- `sun version` printed `sun dev` for every binary not built with `-ldflags`. It now prints the module version
+  or the commit that the Go toolchain records in the binary.
 - `NightPolygon` for an elevation of -90 returned one ring of identical points, which is not a valid GeoJSON
   ring; `sun night --elev -90` printed it. It now returns no rings, and `sun night` prints an empty MultiPolygon.
 
@@ -49,6 +52,8 @@ under Unreleased.
   length is `dayLengthSeconds`, a number of seconds; it was `dayLength`, an integer of nanoseconds.
   `json.Unmarshal` reads the new form. Code that read `dayLength` must read `dayLengthSeconds`, and code that
   compared a time against year 1 must test for `null`.
+- Every `sun` command prints one warning on stderr for a date or year outside 1800-2200, the range the algorithm
+  is meant for. The result on stdout and the exit status are unchanged.
 - `sun day` lists its rows in the order the events happen. A dusk after local midnight, which belongs to the
   evening before, used to be listed last.
 

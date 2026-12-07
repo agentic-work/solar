@@ -20,6 +20,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,7 +49,47 @@ Commands:
 Run "sun <command> -h" for the flags of one command.
 `
 
+// version is set by a release build (-ldflags "-X main.version=v1.2.3");
+// buildVersion finds one for every other build.
 var version = "dev"
+
+// revisionLength is how much of a commit hash 'sun version' prints: the
+// twelve characters Go uses in a pseudo-version.
+const revisionLength = 12
+
+// buildVersion is what 'sun version' prints. A binary from 'go install
+// module@version' or a plain 'go build' carries no -ldflags stamp, but the
+// toolchain records the module version, or at least the commit, in the binary;
+// "dev" is left only for a build with neither, such as a test binary.
+func buildVersion(stamped string, read func() (*debug.BuildInfo, bool)) string {
+	if stamped != "dev" {
+		return stamped
+	}
+	info, ok := read()
+	if !ok {
+		return stamped
+	}
+	if v := info.Main.Version; v != "" && v != "(devel)" {
+		return v
+	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" {
+			return stamped + "+" + s.Value[:min(len(s.Value), revisionLength)]
+		}
+	}
+	return stamped
+}
+
+// The algorithm is meant for these years (docs/ACCURACY.md); outside them a
+// command still answers, with a warning.
+const firstYear, lastYear = 1800, 2200
+
+func warnYear(stderr io.Writer, year int) {
+	if year < firstYear || year > lastYear {
+		fmt.Fprintf(stderr, "sun: warning: year %d is outside %d-%d, the range the algorithm is meant for\n",
+			year, firstYear, lastYear)
+	}
+}
 
 // exit is os.Exit; tests replace it to observe the status main exits with.
 var exit = os.Exit
@@ -96,7 +137,7 @@ func run(args []string, stdout, stderr io.Writer, now time.Time) error {
 	case "subsolar":
 		return cmdSubsolar(rest, stdout, stderr, now)
 	case "version":
-		_, err := fmt.Fprintln(stdout, "sun", version)
+		_, err := fmt.Fprintln(stdout, "sun", buildVersion(version, debug.ReadBuildInfo))
 		return err
 	default:
 		return fmt.Errorf("unknown command %q (run \"sun help\")", cmd)
@@ -226,11 +267,12 @@ func parseInstant(s string, loc *time.Location, now time.Time) (time.Time, error
 	return time.Time{}, fmt.Errorf("--time %q: want RFC 3339 or YYYY-MM-DDTHH:MM", s)
 }
 
-// yearOrNow returns year, or the current year in loc when year is 0 (the
-// flag's unset value). The range is the one time.Time can marshal as RFC 3339
-// JSON; outside it the json format would fail after all the work was done.
-func yearOrNow(year int, loc *time.Location, now time.Time) (int, error) {
-	if year == 0 {
+// yearOrNow returns year, or the current year in loc when --year was not
+// given. An explicit 0 is a year like any other, and out of range. The range
+// is the one time.Time can marshal as RFC 3339 JSON; outside it the json
+// format would fail after all the work was done.
+func yearOrNow(fs *flag.FlagSet, year int, loc *time.Location, now time.Time) (int, error) {
+	if !isSet(fs, "year") {
 		return now.In(loc).Year(), nil
 	}
 	if year < 1 || year > 9999 {
@@ -297,6 +339,7 @@ func cmdNow(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, t.Year())
 	p := solar.Compute(t, c.lat, c.lon)
 	if c.format == "json" {
 		return writeJSON(stdout, p)
@@ -333,6 +376,7 @@ func cmdDay(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, day.Year())
 	ev := solar.DayEvents(day, c.lat, c.lon)
 	if c.format == "json" {
 		return writeJSON(stdout, ev)
@@ -410,6 +454,7 @@ func cmdPath(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, day.Year())
 	return writeSamples(stdout, c.format, solar.Path(day, c.lat, c.lon, *step))
 }
 
@@ -430,10 +475,11 @@ func cmdAnalemma(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("--clock %q: want HH:MM", *at)
 	}
-	y, err := yearOrNow(*year, loc, now)
+	y, err := yearOrNow(fs, *year, loc, now)
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, y)
 	ref := time.Date(y, 1, 1, hhmm.Hour(), hhmm.Minute(), 0, 0, loc)
 	return writeSamples(stdout, c.format, solar.Analemma(y, c.lat, c.lon, ref))
 }
@@ -471,10 +517,11 @@ func cmdYear(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	y, err := yearOrNow(*year, loc, now)
+	y, err := yearOrNow(fs, *year, loc, now)
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, y)
 	rows := solar.Year(y, c.lat, c.lon, loc)
 	switch c.format {
 	case "json":
@@ -522,6 +569,7 @@ func cmdNight(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, t.UTC().Year())
 	rings := solar.NightPolygon(t, *elev, *n)
 	polys := make([][][][2]float64, len(rings))
 	for i, r := range rings {
@@ -587,6 +635,7 @@ func cmdSubsolar(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, t.UTC().Year())
 	lat, lon := solar.Subsolar(t)
 	if *format == "json" {
 		return writeJSON(stdout, struct {
