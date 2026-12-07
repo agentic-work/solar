@@ -33,6 +33,9 @@ under Unreleased.
   at 105 W) instead of UTC, and print times in it. With UTC, `sun day --lat 39.74 --lon -104.99` covered a day
   that runs from one Denver afternoon to the next, and listed the previous evening's sunset under a sunrise nine
   hours after it. Pass `--tz UTC` for the old behaviour. `sun now` still defaults to UTC.
+- **`Position.RightAscension` is in [0, 360)**, the usual convention. It was in (-180, 180], so negative from the
+  September equinox to the March one: -172.349 on 2026-10-01 where an almanac has 187.651 (12 h 30.6 min).
+  `sun now` prints the same field. Add 360 to a negative value from an earlier build to compare.
 - `sun day` lists its rows in the order the events happen. A dusk after local midnight, which belongs to the
   evening before, used to be listed last.
 
