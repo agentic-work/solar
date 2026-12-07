@@ -16,7 +16,15 @@ under Unreleased.
 - `sun day` and `sun path` printed the previous day for a `--date` whose midnight does not exist
   (`--date 2026-09-06 --tz America/Santiago` gave 2026-09-05).
 
+- `Path` with a step of 1 ns, and `Terminator` or `NightPolygon` with a huge `n`, panicked in `makeslice` or
+  asked for more memory than exists. See the limits under Changed.
+- `NightPolygon` for an elevation of -90 returned one ring of identical points, which is not a valid GeoJSON
+  ring; `sun night --elev -90` printed it. It now returns no rings, and `sun night` prints an empty MultiPolygon.
+
 ### Changed
+
+- **`Path` returns nil for a step shorter than one second** (it already did for zero and negative steps).
+  **`Terminator` and `NightPolygon` lower `n` to 1,048,576** when it is larger.
 
 - **`Events.Date` and `DaySummary.Date`** are the first instant of the local date. That is local midnight, as
   before, except on a day whose midnight a zone change skipped (01:00) or repeated (the first of the two).

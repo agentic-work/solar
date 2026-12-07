@@ -713,3 +713,12 @@ func TestJSONMissingEventsAreNull(t *testing.T) {
 		}
 	}
 }
+
+// --elev -90 is in range, and no point on Earth has the sun below it: the
+// night feature is an empty MultiPolygon, not a ring of identical points.
+func TestNightAtMinus90IsEmpty(t *testing.T) {
+	out := runOK(t, "night", "--time", "2026-03-20T12:00:00Z", "--elev", "-90", "--n", "4")
+	if !strings.Contains(out, `"geometry":{"type":"MultiPolygon","coordinates":[]}`) {
+		t.Errorf("night --elev -90: %s", out)
+	}
+}

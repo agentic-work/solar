@@ -352,3 +352,60 @@ func TestNightSweepDegenerateMeridianOnContour(t *testing.T) {
 		}
 	}
 }
+
+// The sampling arguments are bounded, so a caller that forwards them from a
+// request cannot make the library allocate without limit. A 1 ns step used to
+// panic in makeslice, a 1 us step asked for 3.5 TB, and n = math.MaxInt
+// overflowed n+1.
+func TestSamplingArgumentsAreBounded(t *testing.T) {
+	day := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	for _, step := range []time.Duration{time.Nanosecond, time.Microsecond, time.Second - 1, 0, -time.Hour} {
+		if got := Path(day, 0, 0, step); got != nil {
+			t.Errorf("Path with step %v: %d samples, want nil", step, len(got))
+		}
+	}
+	if got := Path(day, 0, 0, time.Second); len(got) != 86401 {
+		t.Errorf("Path with step 1s: %d samples, want 86401", len(got))
+	}
+	for _, n := range []int{maxRingPoints + 1, math.MaxInt} {
+		ring := Terminator(day, 0, n)
+		if len(ring) != maxRingPoints+1 || ring[0] != ring[maxRingPoints] {
+			t.Fatalf("Terminator(n=%d): %d points, want a closed ring of %d", n, len(ring), maxRingPoints+1)
+		}
+		// At a solstice the night is one ring: a boundary point per meridian
+		// (n+1), the edge along the dark pole (9) and the closing point.
+		rings := NightPolygon(time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC), 0, n)
+		if len(rings) != 1 || len(rings[0]) != maxRingPoints+11 {
+			t.Fatalf("NightPolygon(n=%d): %d rings, the first of %d points; want one of %d",
+				n, len(rings), len(rings[0]), maxRingPoints+11)
+		}
+	}
+	if ring := Terminator(day, 0, maxRingPoints); len(ring) != maxRingPoints+1 {
+		t.Errorf("Terminator(n=%d): %d points; the limit itself is allowed", maxRingPoints, len(ring))
+	}
+}
+
+// Nowhere is the sun lower than -90 deg, so the night polygon for that
+// threshold is empty. It used to be one ring of n+1 copies of the antisolar
+// point, which is not a valid GeoJSON linear ring.
+func TestNightPolygonBelowTheAntisolarPointIsEmpty(t *testing.T) {
+	at := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	for _, h := range []float64{-90, -90.5, -90 + 1e-10} {
+		if rings := NightPolygon(at, h, 4); len(rings) != 0 {
+			t.Errorf("NightPolygon(elev %v) = %v, want no rings", h, rings)
+		}
+	}
+	// Just above it the night is a small cap around the antisolar point: a real ring.
+	rings := NightPolygon(at, -89, 8)
+	if len(rings) != 1 || len(rings[0]) != 9 {
+		t.Fatalf("NightPolygon(elev -89) = %v, want one ring of 9 points", rings)
+	}
+	distinct := map[[2]float64]bool{}
+	for _, p := range rings[0] {
+		distinct[p] = true
+	}
+	if len(distinct) != 8 {
+		t.Errorf("NightPolygon(elev -89): %d distinct points, want 8", len(distinct))
+	}
+	geomCheckRings(t, "elev -89", rings)
+}
