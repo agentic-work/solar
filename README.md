@@ -465,6 +465,7 @@ solar/
 ├── geometry.go       Path, Analemma, Terminator, NightPolygon (spherical trig, GeoJSON-safe rings)
 ├── types.go          Events, Sample, DaySummary and their JSON form
 ├── AGENTS.md         guide for coding agents
+├── CHANGELOG.md      what changed for callers of the library and users of the CLI
 ├── cmd/sun/          the CLI (stdlib flag; run() is testable without exiting)
 ├── examples/         five runnable programs
 ├── internal/accuracy/  offline comparison against JPL Horizons + USNO, with the raw responses cached

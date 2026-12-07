@@ -1,7 +1,6 @@
 # secrets and signing material: never commit these
 .env
 .env.*
-.claude/settings.local.json
 *.keystore
 *.jks
 *.p8
@@ -36,3 +35,7 @@ reports/
 *.test
 *.out
 *.geojson
+
+# per-tool agent files: AGENTS.md is the one guide for coding agents, and it names no tool
+CLAUDE.md
+.claude/

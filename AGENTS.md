@@ -27,6 +27,7 @@ accuracy figure can be reproduced offline.
 | `examples/` | Five runnable programs that use only the public API; CI runs each one |
 | `internal/accuracy/` | Offline accuracy harness and its threshold tests; `testdata/` holds 44 raw Horizons/USNO responses plus `manifest.json` (URL, fetch time, size of each) |
 | `docs/ACCURACY.md` | Methodology, full result tables (pasted from the harness), limitations |
+| `CHANGELOG.md` | What changed for a caller of the library or a user of the CLI; a change they would notice adds a line |
 | `scripts/check-coverage.sh` | Runs every test once with coverage and fails below each package's floor (100%) |
 | `scripts/check-mutation.sh`, `scripts/mutation-score.mjs` | Runs gremlins over the library, CLI and harness and fails below a mutation score of 85% |
 | `scripts/ci/` | CI gate scripts, identical in every agentic-work repository ([docs/AISDLC.md](docs/AISDLC.md)) |

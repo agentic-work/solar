@@ -143,7 +143,10 @@ These files differ from the shared template on purpose:
 - **`.gitattributes`** adds `internal/accuracy/testdata/** -text`: the cached Horizons and USNO responses must
   match their byte sizes in `manifest.json` (`TestManifestProvenance`), so git must never rewrite their line
   endings.
-- **`.gitignore`** adds a block for Go, after the template's entries:
+- **`.gitignore`** ignores per-tool agent files and directories as a whole (its last block), where the template
+  ignores only one settings file inside such a directory. The repository's guide for coding agents is
+  `AGENTS.md`, which names no tool; a per-tool file was once committed beside it and has been removed. It also
+  adds a block for Go, after the template's entries:
   - `/sun` and `/sun.exe`: the binary `go build ./cmd/sun` writes to the repository root (`make build` writes to
     `bin/`, which the template already ignores).
   - `*.test`: test binaries from `go test -c` and from profiling runs.
