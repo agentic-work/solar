@@ -48,7 +48,8 @@ func main() {
 			log.Fatal(err)
 		}
 		for i := 0; i < *days; i++ {
-			day := time.Date(first.Year(), first.Month(), first.Day()+i, 0, 0, 0, 0, loc)
+			// Noon, not midnight: a zone that starts DST at midnight has none that day.
+			day := time.Date(first.Year(), first.Month(), first.Day()+i, 12, 0, 0, 0, loc)
 			ev := solar.DayEvents(day, c.lat, c.lon)
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.name, day.Format("Mon 02 Jan"),
 				hhmm(ev.Sunrise, ev.PolarDay, ev.PolarNight), hhmm(ev.Sunset, ev.PolarDay, ev.PolarNight),

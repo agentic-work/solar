@@ -211,17 +211,26 @@ func yearOrNow(year int, loc *time.Location, now time.Time) (int, error) {
 	return year, nil
 }
 
-// parseDate accepts YYYY-MM-DD in loc, or "" for today in loc.
+// parseDate accepts YYYY-MM-DD in loc, or "" for today in loc, and returns
+// an instant inside that local day, which is all the library needs to select
+// it. For a date that is local noon, not midnight: a zone that starts DST at
+// midnight has no midnight that day, and time resolves it to the evening
+// before (America/Santiago 2026-09-06 00:00 is 2026-09-05 23:00). Noon of a
+// date a zone change deleted lands on another date, which is reported.
 func parseDate(s string, loc *time.Location, now time.Time) (time.Time, error) {
 	if s == "" {
-		y, m, d := now.In(loc).Date()
-		return time.Date(y, m, d, 0, 0, 0, 0, loc), nil
+		return now.In(loc), nil
 	}
-	t, err := time.ParseInLocation("2006-01-02", s, loc)
+	date, err := time.Parse("2006-01-02", s)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("--date %q: want YYYY-MM-DD", s)
 	}
-	return t, nil
+	y, m, d := date.Date()
+	noon := time.Date(y, m, d, 12, 0, 0, 0, loc)
+	if ny, nm, nd := noon.Date(); ny != y || nm != m || nd != d {
+		return time.Time{}, fmt.Errorf("--date %s does not exist in %s: a zone change skipped it", s, loc)
+	}
+	return noon, nil
 }
 
 func writeJSON(w io.Writer, v any) error {

@@ -33,6 +33,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Midday selects the date even in a zone that starts DST at midnight, where
+	// the parsed midnight does not exist and resolves to the evening before.
+	day = day.Add(12 * time.Hour)
 	ev := solar.DayEvents(day, *lat, *lon)
 	if ev.PolarDay || ev.PolarNight {
 		fmt.Println("no sunrise or sunset on this day")

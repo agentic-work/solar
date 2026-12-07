@@ -508,3 +508,58 @@ func TestLatAndLonAreBothRequired(t *testing.T) {
 		}
 	}
 }
+
+// --date names a calendar date, and the day computed is that date even when
+// its midnight does not exist. America/Santiago, America/Havana and
+// Atlantic/Azores start DST at local midnight, which time.ParseInLocation
+// resolves to 23:00 the evening before: 'sun day' and 'sun path' then
+// reported the previous date.
+func TestDateWhoseMidnightDoesNotExist(t *testing.T) {
+	out := runOK(t, "day", "--lat", "-33.45", "--lon", "-70.67", "--date", "2026-09-06", "--tz", "America/Santiago")
+	if !strings.Contains(out, "2026-09-06 -03") {
+		t.Errorf("day: want date 2026-09-06 at UTC-3 in:\n%s", out)
+	}
+	if !strings.Contains(out, "sunrise             07:5") { // 06:55 at UTC-4 the day before
+		t.Errorf("day: want the sunrise of 2026-09-06, about 07:53, in:\n%s", out)
+	}
+	for _, c := range []struct{ tz, date, lat, lon, first string }{
+		{"America/Santiago", "2026-09-06", "-33.45", "-70.67", "2026-09-06T01:00:00-03:00"},
+		{"America/Havana", "2026-03-08", "23.1", "-82.4", "2026-03-08T01:00:00-04:00"},
+		{"Atlantic/Azores", "2026-03-29", "37.74", "-25.67", "2026-03-29T01:00:00Z"},
+	} {
+		out := runOK(t, "path", "--lat", c.lat, "--lon", c.lon, "--date", c.date, "--tz", c.tz, "--step", "1h",
+			"--format", "csv")
+		recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(recs) != 1+24 || recs[1][0] != c.first { // a 23 h day: 01:00..24:00 inclusive
+			t.Errorf("path --date %s --tz %s: %d rows from %s, want 25 from %s",
+				c.date, c.tz, len(recs), recs[1][0], c.first)
+		}
+	}
+	// "Today" is the date of the injected clock in --tz, on such a day too.
+	var out2, errb bytes.Buffer
+	gapDay := time.Date(2026, 9, 6, 15, 0, 0, 0, time.UTC) // 12:00 in Santiago
+	if err := run([]string{"day", "--lat", "-33.45", "--lon", "-70.67", "--tz", "America/Santiago"},
+		&out2, &errb, gapDay); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out2.String(), "2026-09-06 -03") {
+		t.Errorf("day with no --date on the gap day:\n%s", out2.String())
+	}
+}
+
+// A date a zone change deleted is an error, not the day before it.
+func TestDateThatDoesNotExist(t *testing.T) {
+	for _, cmd := range []string{"day", "path"} {
+		err := runErr(t, cmd, "--lat", "-13.83", "--lon", "-171.76", "--date", "2011-12-30", "--tz", "Pacific/Apia")
+		if want := "--date 2011-12-30 does not exist in Pacific/Apia"; !strings.Contains(err.Error(), want) {
+			t.Errorf("sun %s: error %q, want it to contain %q", cmd, err, want)
+		}
+	}
+	if err := runErr(t, "day", "--lat", "0", "--lon", "0", "--date", "2026-02-30"); !strings.Contains(
+		err.Error(), `--date "2026-02-30"`) {
+		t.Errorf("an impossible calendar date: error %q", err)
+	}
+}

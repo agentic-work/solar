@@ -33,6 +33,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Midday selects the date even in a zone that starts DST at midnight, where
+	// the parsed midnight does not exist and resolves to the evening before.
+	day = day.Add(12 * time.Hour)
 	fmt.Printf("shadow of a %.1f m pole, %s\n\n", *height, *date)
 	fmt.Println("time   sun el   shadow    points toward")
 	for _, s := range solar.Path(day, *lat, *lon, time.Hour) {

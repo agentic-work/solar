@@ -133,7 +133,7 @@ it straight from an HTTP handler.
 
 ```go
 london, _ := time.LoadLocation("Europe/London")
-ev := solar.DayEvents(time.Date(2026, 12, 21, 0, 0, 0, 0, london), 51.5074, -0.1278)
+ev := solar.DayEvents(time.Date(2026, 12, 21, 12, 0, 0, 0, london), 51.5074, -0.1278)
 fmt.Println("sunrise   ", ev.Sunrise.Format("15:04:05"))
 fmt.Println("solar noon", ev.SolarNoon.Format("15:04:05"))
 fmt.Println("sunset    ", ev.Sunset.Format("15:04:05"))
@@ -145,7 +145,10 @@ fmt.Println("day length", ev.DayLength.Round(time.Minute))
 ```
 
 The local calendar day is taken from the `time.Time`'s own location, and every
-returned time is in that location. `Events` also has `CivilDawn/Dusk` (−6°),
+returned time is in that location. Any instant inside the day selects it. Noon
+is the safe one to build: a zone that starts DST at midnight (Cuba, mainland
+Chile, the Azores) has no midnight that day, and `time.Date` resolves it to
+23:00 on the day before. `Events` also has `CivilDawn/Dusk` (−6°),
 `NauticalDawn/Dusk` (−12°), `AstroDawn/Dusk` (−18°), `GoldenAM`/`GoldenPM`
 (+6°), `NoonElevation` and `NoonAzimuth`.
 
@@ -153,8 +156,8 @@ returned time is in that location. `Events` also has `CivilDawn/Dusk` (−6°),
 
 ```go
 oslo, _ := time.LoadLocation("Europe/Oslo")
-summer := solar.DayEvents(time.Date(2026, 6, 21, 0, 0, 0, 0, oslo), 69.6492, 18.9553)
-winter := solar.DayEvents(time.Date(2026, 12, 21, 0, 0, 0, 0, oslo), 69.6492, 18.9553)
+summer := solar.DayEvents(time.Date(2026, 6, 21, 12, 0, 0, 0, oslo), 69.6492, 18.9553)
+winter := solar.DayEvents(time.Date(2026, 12, 21, 12, 0, 0, 0, oslo), 69.6492, 18.9553)
 fmt.Println("June: polar day =", summer.PolarDay, "sunrise zero =", summer.Sunrise.IsZero())
 fmt.Println("Dec:  polar night =", winter.PolarNight, "day length =", winter.DayLength)
 // June: polar day = true sunrise zero = true
@@ -167,7 +170,7 @@ Events that don't happen are the zero `time.Time`, never a made-up value.
 
 ```go
 london, _ := time.LoadLocation("Europe/London")
-day := time.Date(2026, 9, 1, 0, 0, 0, 0, london)
+day := time.Date(2026, 9, 1, 12, 0, 0, 0, london)
 up6, down6 := solar.Crossings(day, 51.5074, -0.1278, -6)
 up4, down4 := solar.Crossings(day, 51.5074, -0.1278, -4)
 fmt.Println("morning blue hour", up6.Format("15:04:05"), "-", up4.Format("15:04:05"))
@@ -193,8 +196,8 @@ for _, s := range solar.Path(day, 0, 0, 6*time.Hour) {
 // 00:00  az 274.84  el -88.17
 ```
 
-Samples run from local midnight to the next local midnight inclusive, so a
-DST day yields 23 or 25 hours of samples.
+Samples run from the start of the local day to the start of the next
+inclusive, so a DST day yields 23 or 25 hours of samples.
 
 ### A year of daylight
 
@@ -361,7 +364,9 @@ Where each part lives is in [Project layout](#project-layout). Design notes:
   the threshold at midnight means polar day (`DayLength` = the whole local
   day); below means polar night (`DayLength` = 0). Missing events are zero
   times. A calendar day deleted by a zone change (Pacific/Apia, 2011-12-30)
-  is skipped rather than duplicated.
+  is skipped rather than duplicated, and a day whose midnight a zone change
+  skipped starts at the first instant that carries its date (01:00 in Cuba,
+  mainland Chile and the Azores on the day DST starts).
 - **Night polygons are built analytically.** For each meridian the night
   boundary is solved in closed form (`sin h = R cos(φ − a)`) and the rings are
   closed along a pole clamp at ±89.9° (Web Mercator can't draw ±90°). When the
