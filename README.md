@@ -173,6 +173,25 @@ fmt.Println("Dec:  polar night =", winter.PolarNight, "day length =", winter.Day
 ```
 
 Events that don't happen are the zero `time.Time`, never a made-up value.
+In JSON (`json.Marshal` of an `Events` or a `DaySummary`, and `sun day` or
+`sun year` with `--format json`) they are `null`, and the day length is
+`dayLengthSeconds`, a number of seconds:
+
+```json
+{
+  "date": "2026-06-21T00:00:00+02:00",
+  "solarNoon": "2026-06-21T12:45:59.514211971+02:00",
+  "sunrise": null,
+  "sunset": null,
+  "dayLengthSeconds": 86400,
+  "polarDay": true,
+  "polarNight": false
+}
+```
+
+(Shortened: `civilDawn`, `civilDusk`, `nauticalDawn`, `nauticalDusk`,
+`astroDawn`, `astroDusk`, `goldenAmEnd`, `goldenPmStart`, `noonElevation` and
+`noonAzimuth` are there too.) `json.Unmarshal` reads the same form back.
 
 ### Any elevation threshold
 
@@ -438,7 +457,7 @@ solar/
 ├── solar.go          Compute: NOAA/Meeus ephemeris -> topocentric az/el, refraction, subsolar point
 ├── events.go         DayEvents, Crossings, Year: per-day sampler, extremum refinement, bisection, transit
 ├── geometry.go       Path, Analemma, Terminator, NightPolygon (spherical trig, GeoJSON-safe rings)
-├── types.go          Events, Sample, DaySummary (JSON-tagged)
+├── types.go          Events, Sample, DaySummary and their JSON form
 ├── AGENTS.md         guide for coding agents
 ├── cmd/sun/          the CLI (stdlib flag; run() is testable without exiting)
 ├── examples/         five runnable programs

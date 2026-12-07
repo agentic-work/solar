@@ -36,6 +36,11 @@ under Unreleased.
 - **`Position.RightAscension` is in [0, 360)**, the usual convention. It was in (-180, 180], so negative from the
   September equinox to the March one: -172.349 on 2026-10-01 where an almanac has 187.651 (12 h 30.6 min).
   `sun now` prints the same field. Add 360 to a negative value from an earlier build to compare.
+- **JSON for `Events` and `DaySummary`** (`json.Marshal`, `sun day --format json`, `sun year --format json`): an
+  event that does not happen is `null`; it was `"0001-01-01T00:00:00Z"`, which parses as a real time. The day
+  length is `dayLengthSeconds`, a number of seconds; it was `dayLength`, an integer of nanoseconds.
+  `json.Unmarshal` reads the new form. Code that read `dayLength` must read `dayLengthSeconds`, and code that
+  compared a time against year 1 must test for `null`.
 - `sun day` lists its rows in the order the events happen. A dusk after local midnight, which belongs to the
   evening before, used to be listed last.
 

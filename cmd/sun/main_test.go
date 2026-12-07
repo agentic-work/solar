@@ -692,3 +692,24 @@ func TestDayRowsAreChronological(t *testing.T) {
 		t.Errorf("London midsummer has no astronomical night: dawn %s, dusk %s", clocks[1], clocks[11])
 	}
 }
+
+// JSON output says an event did not happen with null, never with the zero
+// time's "0001-01-01T00:00:00Z", and gives the day length in seconds.
+func TestJSONMissingEventsAreNull(t *testing.T) {
+	tromso := []string{"--lat", "69.6492", "--lon", "18.9553", "--tz", "Europe/Oslo", "--format", "json"}
+	day := runOK(t, append([]string{"day", "--date", "2026-06-21"}, tromso...)...)
+	for _, want := range []string{`"sunrise": null`, `"astroDusk": null`, `"dayLengthSeconds": 86400,`} {
+		if !strings.Contains(day, want) {
+			t.Errorf("day: no %s in %s", want, day)
+		}
+	}
+	year := runOK(t, append([]string{"year", "--year", "2026"}, tromso...)...)
+	if n := strings.Count(year, `"sunrise": null`); n < 80 {
+		t.Errorf("year: %d rows with a null sunrise, want Tromsø's weeks of polar day and night", n)
+	}
+	for name, out := range map[string]string{"day": day, "year": year} {
+		if strings.Contains(out, "0001-01-01") || strings.Contains(out, `"dayLength":`) {
+			t.Errorf("%s: the zero time or a bare dayLength is in the JSON", name)
+		}
+	}
+}

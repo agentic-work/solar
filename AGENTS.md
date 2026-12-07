@@ -20,7 +20,7 @@ accuracy figure can be reproduced offline.
 | `solar.go` | `Compute`: ephemeris (Meeus ch. 25/28) to hour angle, azimuth, elevation; `Refraction`; `JulianDay`; `Subsolar` |
 | `events.go` | `DayEvents`, `Crossings`, `Year`: local-day bounds, the day sampler, extremum refinement, bisection, solar noon |
 | `geometry.go` | `Path`, `Analemma`, `Terminator`, `NightPolygon` (closed-form night boundary, antimeridian clipping, ring winding) |
-| `types.go` | `Events`, `Sample`, `DaySummary` (JSON-tagged result types) |
+| `types.go` | `Events`, `Sample`, `DaySummary` (result types) and the JSON form of the first and last |
 | `example_test.go` | Output-checked `Example` functions; the README's library snippets are copies of these |
 | `*_test.go` (root) | Unit, reference-value, property, fuzz and regression tests for the library |
 | `cmd/sun/` | CLI: flag parsing and validation, text/CSV/JSON/GeoJSON output; `run()` is testable without exiting |
@@ -159,7 +159,8 @@ Generated, never edited by hand: `internal/accuracy/testdata/` (raw API response
 - Angles are degrees in the public API, radians only inside formulas. Latitude/longitude north/east positive;
   azimuth clockwise from true north.
 - Times are `time.Time`; results are returned in the input's location. An event that does not happen is the zero
-  `time.Time`, never a sentinel instant.
+  `time.Time`, never a sentinel instant, and `null` in JSON (`Events.MarshalJSON`, `DaySummary.MarshalJSON`,
+  `types.go`; a duration is a number of seconds under a name ending in `Seconds`).
 - No package-level mutable state; constants only.
 - Iterative searches have explicit bounds (`rootTol`, bracket width), never a retry-until-converged loop.
 - Tests are deterministic and offline: fixed instants, seeded RNG (`TestSweep`), cached reference data, embedded
