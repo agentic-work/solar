@@ -90,9 +90,14 @@ Generated, never edited by hand: `internal/accuracy/testdata/` (raw API response
    and Horizons' disagree by about 0.6 deg (`docs/ACCURACY.md`), so day events avoid depending on refraction at
    all.
 
-5. **Solar noon is the elevation maximum, not hour angle 0** (`noon`, `events.go:235`). They differ by under a
-   minute because the declination drifts during the day. The harness compares USNO's transit against the HA=0
-   instant separately (`transitHA0`, `internal/accuracy/main.go:493`) so the two definitions are not conflated.
+5. **Solar noon is the meridian transit, hour angle 0** (`noon`, `transit`, `events.go`), which is what NOAA
+   calls solar noon and USNO "Upper Transit"; the harness compares the two directly. It is not the elevation
+   maximum. That was the definition until the maximum turned out to be no stable instant: the declination drifts
+   during the day, so the maximum trails the transit by 7 s at latitude 30 near an equinox, 84 s at 80 and
+   14 min at 89, and close to a pole there is none, where the old search returned the edge of its window
+   (`TestSolarNoonIsTheTransit`). `noon` returns the first transit inside the day and, on a day with none (UTC
+   days at the antimeridian in June and December), the nearest one, which is outside the day
+   (`TestSolarNoonIsInsideTheDayThatHasATransit`).
 
 6. **Night polygons are solved per meridian in closed form** (`geometry.go:90-162`). On each meridian the
    boundary is `sin h = R cos(phi - a)`; rings close along +/-89.9 deg because Web Mercator cannot draw the poles.
@@ -123,8 +128,8 @@ Generated, never edited by hand: `internal/accuracy/testdata/` (raw API response
   pole and the two night rings must meet without a seam.
 - `nightCap` / `clipX` (`geometry.go:178-236`): unwrapping a small circle's longitudes and splitting it at the
   antimeridian into two valid rings.
-- `internal/accuracy/main.go`: separating model differences (parallax, below-horizon refraction, HA=0 vs maximum)
-  from errors, documented in `docs/ACCURACY.md`.
+- `internal/accuracy/main.go`: separating model differences (parallax, below-horizon refraction) from errors,
+  documented in `docs/ACCURACY.md`.
 
 ## Rules for changes
 

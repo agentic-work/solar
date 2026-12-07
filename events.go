@@ -15,9 +15,15 @@ const (
 )
 
 const (
-	scanStep   = 10 * time.Minute // bracketing step
-	rootTol    = time.Second      // stop bisection / golden-section below this bracket
-	noonWindow = time.Hour        // golden-section half-width around the HA=0 estimate
+	scanStep = 10 * time.Minute // bracketing step
+	rootTol  = time.Second      // stop bisection / golden-section below this bracket
+)
+
+// The hour angle rises 360 degrees from one meridian transit to the next,
+// which is a mean solar day: 24 h give or take 30 s over the year.
+const (
+	solarDay         = 24 * time.Hour
+	hourAnglePerHour = 15.0 // degrees
 )
 
 // invPhi is 1/phi = (sqrt(5)-1)/2, the golden-section shrink factor.
@@ -257,13 +263,44 @@ func (s *daySampler) crossing(h float64) (up, down event, above time.Duration) {
 	return up, down, above
 }
 
-// noon returns the offset of maximum elevation near hour angle 0. It differs
-// from HA=0 (USNO's "transit") by under a minute because the declination
-// drifts during the day; docs/ACCURACY.md compares both.
+// noon returns the offset of solar noon: the upper meridian transit, where the
+// hour angle is 0 and the sun is due south or due north. That is what NOAA
+// calls solar noon and USNO "upper transit".
+//
+// It is the first transit inside the day. The three candidates a solar day
+// apart cover every case: a 23 h day whose transit falls before the estimate,
+// a 25 h day with two transits, and a day with none, which happens when the
+// zone is about half a day from local solar time (UTC at the antimeridian):
+// transits are up to 30 s more than 24 h apart, so a day can begin just after
+// one and end just before the next. Then the nearest transit is returned,
+// which is outside the day.
 func (s *daySampler) noon() time.Duration {
-	ha0 := Compute(s.start, s.lat, s.lon).HourAngle
-	est := time.Duration(math.Mod(360-ha0, 360) / 15 * float64(time.Hour))
-	return s.extremum(est-noonWindow, est+noonWindow, true).o
+	ha := Compute(s.start, s.lat, s.lon).HourAngle
+	next := time.Duration(math.Mod(360-ha, 360) / hourAnglePerHour * float64(time.Hour)) // in [0, 24 h)
+	nearest, nearestGap := time.Duration(0), time.Duration(math.MaxInt64)
+	for k := -1; k <= 1; k++ {
+		o := s.transit(next + time.Duration(k)*solarDay)
+		if o >= 0 && o < s.span {
+			return o
+		}
+		if gap := max(-o, o-s.span); gap < nearestGap {
+			nearest, nearestGap = o, gap
+		}
+	}
+	return nearest
+}
+
+// transit refines an offset within minutes of a meridian transit to the
+// transit itself. The hour angle there is the error, and it grows by
+// hourAnglePerHour to within 0.03 %, so each step divides the error by more
+// than a thousand: two steps from a minute away leave less than a
+// millisecond.
+func (s *daySampler) transit(o time.Duration) time.Duration {
+	for range 2 {
+		ha := Compute(s.start.Add(o), s.lat, s.lon).HourAngle
+		o -= time.Duration(ha / hourAnglePerHour * float64(time.Hour))
+	}
+	return o
 }
 
 // sun returns sunrise, sunset, day length and polar flags for the -0.833° threshold.

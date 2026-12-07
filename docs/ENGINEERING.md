@@ -184,7 +184,8 @@ Statements no input can reach were deleted rather than excluded:
   subtractions is exact, so no result passes 180. `TestNightPolygonGrid`, `TestNightPolygonExactEquinox` and
   `TestNightPolygonSplitsAtAntimeridian` assert every vertex lies in [-180, 180].
 - `internal/accuracy`, `transitHA0`: `if est.IsZero() { return est }`. `est` is `DayEvents(...).SolarNoon`, which
-  `DayEvents` always sets, in polar night too.
+  `DayEvents` always sets, in polar night too. The whole function went later: it searched for hour angle 0
+  around `SolarNoon`, and `SolarNoon` is now that instant.
 - `internal/accuracy`, `fetchAll`: the error check after `json.MarshalIndent` of a slice of string and int fields,
   which cannot fail. The manifest is now written by `writeManifest` through a `json.Encoder`, whose error is the
   write error.

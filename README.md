@@ -150,7 +150,8 @@ is the safe one to build: a zone that starts DST at midnight (Cuba, mainland
 Chile, the Azores) has no midnight that day, and `time.Date` resolves it to
 23:00 on the day before. `Events` also has `CivilDawn/Dusk` (−6°),
 `NauticalDawn/Dusk` (−12°), `AstroDawn/Dusk` (−18°), `GoldenAM`/`GoldenPM`
-(+6°), `NoonElevation` and `NoonAzimuth`.
+(+6°), `NoonElevation` and `NoonAzimuth`. `SolarNoon` is the meridian transit
+(hour angle 0), so `NoonAzimuth` is due south or due north.
 
 ### Polar day and polar night
 
@@ -353,8 +354,9 @@ Where each part lives is in [Project layout](#project-layout). Design notes:
   crossing (−0.833°, −6°, −12°, −18°, +6°) to 1 s. The extremum step is what
   catches a sun that clears a threshold, or dips below it, for less than one
   sample step (the first and last days of polar night and polar day), even
-  within the first or last step of the day. Solar noon is the true elevation
-  maximum near hour angle 0. The knots live in a fixed array inside the sampler,
+  within the first or last step of the day. Solar noon is the meridian
+  transit (hour angle 0), the same instant at every latitude. The knots live
+  in a fixed array inside the sampler,
   which is a stack value, so `DayEvents` makes no heap allocation on any local
   day up to 26 h long, DST days included, on every platform (asserted by tests
   that CI runs on Linux, macOS and Windows). Only a longer local day, which
@@ -420,7 +422,7 @@ no terrain, and ΔT ignored (≈0.0008° in 2026). The algorithm is intended for
 ```text
 solar/
 ├── solar.go          Compute: NOAA/Meeus ephemeris -> topocentric az/el, refraction, subsolar point
-├── events.go         DayEvents, Crossings, Year: per-day sampler, extremum refinement, bisection, golden-section noon
+├── events.go         DayEvents, Crossings, Year: per-day sampler, extremum refinement, bisection, transit
 ├── geometry.go       Path, Analemma, Terminator, NightPolygon (spherical trig, GeoJSON-safe rings)
 ├── types.go          Events, Sample, DaySummary (JSON-tagged)
 ├── AGENTS.md         guide for coding agents

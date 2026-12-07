@@ -482,25 +482,8 @@ type RiseSet struct {
 	USNOPolarDay         bool
 	USNOPolarNight       bool
 	GoRise, GoSet        time.Time
-	GoTransit            time.Time // hour angle = 0 via solar.Compute (USNO's definition)
-	GoMaxElev            time.Time // DayEvents.SolarNoon (instant of max elevation)
+	GoTransit            time.Time // DayEvents.SolarNoon: hour angle 0, USNO's "Upper Transit"
 	PolarDay, PolarNight bool      // solar DayEvents flags
-}
-
-// transitHA0 returns the instant near est where solar.Compute's hour angle
-// crosses 0 (upper meridian transit), by bisection over ±1 h. est is
-// DayEvents' SolarNoon, which DayEvents always sets, even in polar night.
-func transitHA0(est time.Time, lat, lon float64) time.Time {
-	a, b := est.Add(-time.Hour), est.Add(time.Hour)
-	for b.Sub(a) > 10*time.Millisecond {
-		m := a.Add(b.Sub(a) / 2)
-		if solar.Compute(m, lat, lon).HourAngle < 0 {
-			a = m
-		} else {
-			b = m
-		}
-	}
-	return a.Add(b.Sub(a) / 2)
 }
 
 type usnoDoc struct {
@@ -589,9 +572,8 @@ func loadRiseSet(dir string, m []ManifestEntry) ([]RiseSet, error) {
 		out = append(out, RiseSet{Site: s, Date: date,
 			USNORise: u.Rise, USNOSet: u.Set, USNOTransit: u.Transit,
 			USNOPolarDay: u.PolarDay, USNOPolarNight: u.PolarNight,
-			GoRise: ev.Sunrise, GoSet: ev.Sunset, GoTransit: transitHA0(ev.SolarNoon, s.Lat, s.Lon),
-			GoMaxElev: ev.SolarNoon,
-			PolarDay:  ev.PolarDay, PolarNight: ev.PolarNight})
+			GoRise: ev.Sunrise, GoSet: ev.Sunset, GoTransit: ev.SolarNoon,
+			PolarDay: ev.PolarDay, PolarNight: ev.PolarNight})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Date < out[j].Date })
 	return out, nil

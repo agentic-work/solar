@@ -71,11 +71,12 @@ response itself, not from the request. It compares as follows:
 **USNO.** The `rstt/oneday` API was queried for every site on 2026-03-20, 06-21,
 09-23 and 12-21 in local standard time (24 requests). solar `DayEvents` sunrise
 and sunset are compared directly. USNO "Upper Transit" means hour angle = 0,
-so it is compared against the instant where the library's hour angle crosses 0.
-the library's `SolarNoon` is instead the instant of maximum elevation. Around the
-equinoxes, when the declination changes fastest, that instant differs from
-hour angle 0 by up to about 40 s at high latitudes. This is a difference in
-definition, not an error.
+which is also how the library defines `SolarNoon`, so the two are compared
+directly. The sun's highest point of the day is a different instant, because the
+declination changes during the day: around an equinox it comes 7 s after the
+transit at latitude 30°, 40 s at 70°, 84 s at 80° and 14 min at 89°, and within
+about 7 km of a pole the elevation only rises or only falls all day. The library
+does not report that instant.
 
 **Errors** are solar minus reference. They are grouped by the reference
 elevation: above 5°, 0–5°, and below the horizon. For each group the tool

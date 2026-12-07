@@ -1,0 +1,31 @@
+# Changelog
+
+What changed for someone who calls the library or runs `sun`. There is no tagged release yet, so everything is
+under Unreleased.
+
+## Unreleased
+
+### Fixed
+
+- `Year` returned no result and used memory without bound for a zone that starts DST at local midnight west of
+  UTC: America/Havana, America/Santiago and Atlantic/Azores in 2026, and others in earlier years. `sun year` hung
+  the same way. It now returns one row per calendar date in every zone.
+- `DayEvents`, `Crossings` and `Path`, given an instant on the day such a zone starts DST, searched from 23:00 the
+  evening before and reported the previous date in `Events.Date`. The day now starts at the first instant that
+  carries its date, which is 01:00 on that day.
+- `sun day` and `sun path` printed the previous day for a `--date` whose midnight does not exist
+  (`--date 2026-09-06 --tz America/Santiago` gave 2026-09-05).
+
+### Changed
+
+- **`Events.Date` and `DaySummary.Date`** are the first instant of the local date. That is local midnight, as
+  before, except on a day whose midnight a zone change skipped (01:00) or repeated (the first of the two).
+- **`SolarNoon` is the meridian transit**, the instant the hour angle is 0, at every latitude. It was the instant
+  of maximum elevation, which trails the transit by a few seconds at mid latitudes, by more than a minute above
+  80 degrees, and does not exist close to a pole, where the old search returned a time an hour off. Expect
+  `SolarNoon` to move by up to 25 s below 60 degrees of latitude and 40 s at 70; `NoonAzimuth` is now due south
+  or due north, and `NoonElevation` is the elevation at the transit. On a day that contains no transit (UTC days
+  at the antimeridian around the solstices) `SolarNoon` is the nearest one, a few seconds outside the day; it
+  used to be outside the day on some days that did contain one.
+- `sun day` and `sun path` reject a `--date` that a zone change deleted (`--date 2011-12-30 --tz Pacific/Apia`)
+  instead of computing the day before.

@@ -122,7 +122,11 @@ func TestDayEventsCrossingPrecision(t *testing.T) {
 			t.Errorf("%s elevation = %.5f, want %.3f", c.name, e, c.h)
 		}
 	}
-	// SolarNoon is the maximum: ±1 min must not be higher.
+	// SolarNoon is the transit, and at this latitude on a solstice the sun is
+	// no higher a minute either side of it.
+	if ha := Compute(ev.SolarNoon, lat, lon).HourAngle; math.Abs(ha) > 1e-4 {
+		t.Errorf("hour angle at SolarNoon = %.6f deg, want 0", ha)
+	}
 	e0 := Compute(ev.SolarNoon, lat, lon).GeometricElevation
 	for _, d := range []time.Duration{-time.Minute, time.Minute} {
 		if e := Compute(ev.SolarNoon.Add(d), lat, lon).GeometricElevation; e > e0 {
@@ -546,6 +550,7 @@ func FuzzDayEvents(f *testing.F) {
 	f.Add(time.Date(2026, 9, 6, 12, 0, 0, 0, time.UTC).Unix(), -33.45, -70.67, uint8(11))
 	f.Add(time.Date(2026, 3, 29, 12, 0, 0, 0, time.UTC).Unix(), 37.74, -25.67, uint8(12))
 	f.Add(time.Date(2021, 10, 28, 21, 30, 0, 0, time.UTC).Unix(), 31.95, 35.93, uint8(14))
+	f.Add(time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC).Unix(), 10.0, 180.0, uint8(0)) // a day with no transit
 	locs := make([]*time.Location, len(fuzzZones))
 	for i, name := range fuzzZones {
 		locs[i] = mustLoc(f, name)
@@ -590,6 +595,20 @@ func FuzzDayEvents(f *testing.F) {
 		}
 		if ev.DayLength < 0 || ev.DayLength > end.Sub(start) {
 			t.Errorf("DayLength %v outside [0, %v]", ev.DayLength, end.Sub(start))
+		}
+		// SolarNoon is a meridian transit: the one in the day if the day has one.
+		if ha := Compute(ev.SolarNoon, lat, lon).HourAngle; math.Abs(ha) > 1e-3 {
+			t.Errorf("hour angle at SolarNoon %v = %v deg, want 0", ev.SolarNoon, ha)
+		}
+		if ev.SolarNoon.Before(start) || !ev.SolarNoon.Before(end) {
+			for o := time.Duration(0); o < end.Sub(start); o += time.Minute {
+				a := Compute(start.Add(o), lat, lon).HourAngle
+				b := Compute(start.Add(min(o+time.Minute, end.Sub(start)-1)), lat, lon).HourAngle
+				if a < 0 && b >= 0 {
+					t.Fatalf("SolarNoon %v is outside the day [%v, %v), which has a transit at about %v",
+						ev.SolarNoon, start, end, start.Add(o))
+				}
+			}
 		}
 		crossed := !ev.Sunrise.IsZero() || !ev.Sunset.IsZero()
 		polar := ev.PolarDay || ev.PolarNight
@@ -766,5 +785,114 @@ func TestYearOne(t *testing.T) {
 	rows := Year(1, 0, 0, time.UTC)
 	if len(rows) != 365 || !rows[0].Date.IsZero() {
 		t.Fatalf("Year(1) = %d rows starting %v, want 365 from 0001-01-01", len(rows), rows[0].Date)
+	}
+}
+
+// SolarNoon is the upper meridian transit (hour angle 0) at every latitude.
+// It used to be the elevation maximum searched within an hour of that
+// estimate: 84 s late at 80 deg N near an equinox, 14 min late at 89 deg N,
+// and from 89.9 deg N to the pole the edge of the search window, an hour off.
+//
+// On 25 March the equation of time is close to -6 min in any almanac, so the
+// sun crosses the Greenwich meridian near 12:06 UTC; 12:05:57 is where this
+// library's own hour angle is 0, at every latitude.
+func TestSolarNoonIsTheTransit(t *testing.T) {
+	day := time.Date(2026, 3, 25, 12, 0, 0, 0, time.UTC)
+	want := time.Date(2026, 3, 25, 12, 5, 57, 0, time.UTC)
+	for _, lat := range []float64{-90, -89.9, -85, -45, 30, 60, 70, 80, 85, 89, 89.9, 90} {
+		ev := DayEvents(day, lat, 0)
+		near(t, fmt.Sprintf("lat %v SolarNoon", lat), ev.SolarNoon, want, 2*time.Second)
+		p := Compute(ev.SolarNoon, lat, 0)
+		if math.Abs(p.HourAngle) > 1e-4 {
+			t.Errorf("lat %v: hour angle at SolarNoon = %.6f deg, want 0", lat, p.HourAngle)
+		}
+		// The sun is due south of an observer north of its declination (1.7 deg N
+		// that day) and due north of one south of it.
+		wantAz := 180.0
+		if lat < p.Declination {
+			wantAz = 0
+		}
+		if d := math.Abs(math.Remainder(ev.NoonAzimuth-wantAz, 360)); d > 0.01 {
+			t.Errorf("lat %v: NoonAzimuth = %.4f, want %v", lat, ev.NoonAzimuth, wantAz)
+		}
+		if ev.NoonElevation != p.Elevation {
+			t.Errorf("lat %v: NoonElevation = %v, want the elevation at SolarNoon, %v",
+				lat, ev.NoonElevation, p.Elevation)
+		}
+	}
+}
+
+// transitInDay reports whether the sun crosses the observer's meridian during
+// the 24 h from start, from the hour angle at both ends alone: the hour angle
+// rises through 360 deg a day, so a day that starts before the transit (hour
+// angle <= 0) contains it, and one that starts after it contains the next one
+// only if the hour angle is past 0 again at the end.
+func transitInDay(start time.Time, lat, lon float64) bool {
+	return Compute(start, lat, lon).HourAngle <= 0 || Compute(start.Add(24*time.Hour), lat, lon).HourAngle > 0
+}
+
+// With UTC days at the antimeridian the transit falls at about 00:00. The
+// interval between transits is up to 30 s longer than 24 h in June and
+// December, so then a day can start seconds after one transit and end seconds
+// before the next. SolarNoon is the transit inside the day whenever there is
+// one, and otherwise the nearest, seconds outside it; it used to be up to a
+// minute outside the day on days that did contain a transit.
+func TestSolarNoonIsInsideTheDayThatHasATransit(t *testing.T) {
+	const lat = 10
+	without := 0
+	for _, lon := range []float64{180, -180, 179.9, -179.9} {
+		for _, r := range Year(2026, lat, lon, nil) {
+			end := r.Date.Add(24 * time.Hour)
+			if ha := Compute(r.SolarNoon, lat, lon).HourAngle; math.Abs(ha) > 1e-4 {
+				t.Fatalf("lon %v %s: hour angle at SolarNoon = %v", lon, r.Date.Format("2006-01-02"), ha)
+			}
+			inside := !r.SolarNoon.Before(r.Date) && r.SolarNoon.Before(end)
+			if has := transitInDay(r.Date, lat, lon); has != inside {
+				t.Errorf("lon %v %s: day has a transit = %v, but SolarNoon is %v",
+					lon, r.Date.Format("2006-01-02"), has, r.SolarNoon)
+			}
+			if !inside {
+				without++
+				if gap := max(r.Date.Sub(r.SolarNoon), r.SolarNoon.Sub(end)); gap > 30*time.Second {
+					t.Errorf("lon %v %s: SolarNoon %v is %v outside the day",
+						lon, r.Date.Format("2006-01-02"), r.SolarNoon, gap)
+				}
+				if ev := DayEvents(r.Date, lat, lon); !ev.SolarNoon.Equal(r.SolarNoon) {
+					t.Errorf("lon %v %s: DayEvents SolarNoon %v, Year %v",
+						lon, r.Date.Format("2006-01-02"), ev.SolarNoon, r.SolarNoon)
+				}
+			}
+		}
+	}
+	if without == 0 {
+		t.Error("no day without a transit was exercised")
+	}
+}
+
+// A day longer than 24 h can hold two transits; SolarNoon is the first.
+// Antarctica/Troll keeps UTC+2 in summer and UTC in winter, so 2026-10-25 is
+// 26 h long there; at 165 deg W the sun transits at about 00:44 +02 and again
+// at 22:44 +00.
+func TestSolarNoonIsTheFirstTransitOfALongDay(t *testing.T) {
+	loc := mustLoc(t, "Antarctica/Troll")
+	day := time.Date(2026, 10, 25, 12, 0, 0, 0, loc)
+	start, end := dayBounds(day)
+	if end.Sub(start) != 26*time.Hour {
+		t.Fatalf("setup: Troll 2026-10-25 spans %v, want 26h", end.Sub(start))
+	}
+	const lat, lon = -72, -165
+	var transits []time.Time
+	for o := time.Duration(0); o < 26*time.Hour; o += time.Minute {
+		a, b := Compute(start.Add(o), lat, lon).HourAngle, Compute(start.Add(o+time.Minute), lat, lon).HourAngle
+		if a < 0 && b >= 0 {
+			transits = append(transits, start.Add(o))
+		}
+	}
+	if len(transits) != 2 {
+		t.Fatalf("setup: %d transits in the day, want 2: %v", len(transits), transits)
+	}
+	ev := DayEvents(day, lat, lon)
+	if d := ev.SolarNoon.Sub(transits[0]); d < 0 || d > time.Minute {
+		t.Errorf("SolarNoon %v, want the first transit, within a minute after %v", ev.SolarNoon, transits[0])
 	}
 }
