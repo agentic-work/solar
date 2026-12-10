@@ -35,8 +35,8 @@ func fromJD(jd float64) time.Time {
 // Delta-T, ~69 s in 2026 = ~0.0008 deg of solar motion), so we feed JDE directly.
 func TestSolarMeeus25a(t *testing.T) {
 	p := Compute(fromJD(2448908.5), 0, 0)
-	ra := math.Mod(p.RightAscension+360, 360)
-	if d := angDiff(ra, 198.38083); d > 0.01 {
+	ra := p.RightAscension // compared as printed, not modulo 360: Meeus gives it in [0, 360)
+	if d := math.Abs(ra - 198.38083); d > 0.01 {
 		t.Errorf("RA %.5f, want 198.38083 (diff %.5f)", ra, d)
 	}
 	if d := math.Abs(p.Declination - -7.78507); d > 0.01 {
@@ -282,5 +282,28 @@ func TestRefractionFollowsNOAAPieces(t *testing.T) {
 		if got := Refraction(c.h) * 3600; math.Abs(got-c.arcsec) > 1e-9*math.Max(1, c.arcsec) {
 			t.Errorf("Refraction(%v) = %.9f\", want %.9f\"", c.h, got, c.arcsec)
 		}
+	}
+}
+
+// Right ascension is reported in [0, 360), the convention every almanac
+// uses. Atan2 gives (-180, 180], so it used to be negative from the
+// September equinox to the March one: -172.349 on 2026-10-01 for 187.651.
+func TestRightAscensionRange(t *testing.T) {
+	p := Compute(time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), 40, 0)
+	// 12 h 30.6 min: the sun is 187.65 deg along the equator a week after the September equinox.
+	if math.Abs(p.RightAscension-187.651) > 0.005 {
+		t.Errorf("RightAscension on 2026-10-01 = %.4f, want 187.651", p.RightAscension)
+	}
+	prev := Compute(time.Date(2026, 3, 21, 0, 0, 0, 0, time.UTC), 0, 0).RightAscension
+	for d := 1; d <= 364; d++ {
+		ra := Compute(time.Date(2026, 3, 21+d, 0, 0, 0, 0, time.UTC), 0, 0).RightAscension
+		if ra < 0 || ra >= 360 {
+			t.Fatalf("day %d: RightAscension = %v, outside [0, 360)", d, ra)
+		}
+		// It rises about a degree a day from 0 at the March equinox and never wraps within the year.
+		if step := ra - prev; step < 0.85 || step > 1.15 {
+			t.Fatalf("day %d: RightAscension went from %v to %v", d, prev, ra)
+		}
+		prev = ra
 	}
 }

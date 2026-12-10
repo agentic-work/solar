@@ -9,11 +9,26 @@ import (
 // Mercator cannot represent +/-90.
 const poleClamp = 89.9
 
-// Path samples the sun every step from local midnight of day's calendar date
-// (in day.Location()) through the next local midnight, inclusive. Elevation is
-// refraction-corrected. A non-positive step returns nil.
+// Bounds on the sampling arguments, so that a caller who forwards them from a
+// request cannot make the library allocate without limit. A day at
+// minPathStep is 86,401 samples; maxRingPoints puts ring points 38 m apart on
+// the equator and costs 16 MB a ring.
+const (
+	minPathStep   = time.Second
+	maxRingPoints = 1 << 20
+)
+
+// minCapRadius is the smallest night cap, in degrees of arc around the
+// antisolar point, that is drawn. The sun is nowhere lower than -90 deg, so a
+// threshold of -90 leaves a cap of radius 0: a ring of identical points.
+const minCapRadius = 1e-9
+
+// Path samples the sun every step from the start of day's calendar date (in
+// day.Location()) through the start of the next, inclusive: the same local
+// day DayEvents searches. Elevation is refraction-corrected. A step shorter
+// than one second, zero and negative steps included, returns nil.
 func Path(day time.Time, lat, lon float64, step time.Duration) []Sample {
-	if step <= 0 {
+	if step < minPathStep {
 		return nil
 	}
 	start, end := dayBounds(day)
@@ -25,7 +40,10 @@ func Path(day time.Time, lat, lon float64, step time.Duration) []Sample {
 }
 
 // Analemma returns one sample per day of year, each at clock's hour:minute
-// wall time in clock.Location().
+// wall time in clock.Location(). In a zone with DST the wall clock shifts
+// against the sun by an hour twice a year, which cuts the figure into two
+// arcs; pass a clock in a fixed-offset zone (time.FixedZone) for the familiar
+// closed figure of eight.
 func Analemma(year int, lat, lon float64, clock time.Time) []Sample {
 	loc := clock.Location()
 	hh, mm := clock.Hour(), clock.Minute()
@@ -45,7 +63,7 @@ func sample(t time.Time, lat, lon float64) Sample {
 // Terminator returns a closed ring of n+1 [lon,lat] points on which the
 // geometric sun elevation equals elevationDeg: the small circle of angular
 // radius 90+elevationDeg around the antisolar point. A non-positive n returns
-// nil.
+// nil, and n above 1<<20 is lowered to it.
 func Terminator(t time.Time, elevationDeg float64, n int) [][2]float64 {
 	p := Compute(t, 0, 0)
 	return terminatorAt(p.Declination, p.SubsolarLon, elevationDeg, n)
@@ -55,6 +73,7 @@ func terminatorAt(decl, ssLon, h float64, n int) [][2]float64 {
 	if n <= 0 {
 		return nil
 	}
+	n = min(n, maxRingPoints)
 	lat1 := -decl * deg2rad
 	lon1 := ssLon + 180
 	r := (90 + h) * deg2rad
@@ -81,16 +100,18 @@ func normLon(lon float64) float64 { return math.Remainder(lon, 360) }
 // geometric sun elevation is below elevationDeg. Rings never jump across the
 // antimeridian, so they render in both Web Mercator and globe projections.
 // n is the number of meridians (or circle points) sampled; values below 3 are
-// raised to 3.
+// raised to 3 and values above 1<<20 lowered to it. No point has the sun
+// below -90 deg, so an elevationDeg of -90 or less returns no rings.
 func NightPolygon(t time.Time, elevationDeg float64, n int) [][][2]float64 {
 	p := Compute(t, 0, 0)
 	return nightPolygonAt(p.Declination, p.SubsolarLon, elevationDeg, n)
 }
 
 func nightPolygonAt(decl, ssLon, h float64, n int) [][][2]float64 {
-	if n < 3 {
-		n = 3
+	if 90+h <= minCapRadius {
+		return nil
 	}
+	n = max(3, min(n, maxRingPoints))
 	// The night cap (radius 90+h around the antisolar point) contains the
 	// dark pole iff |decl| > -h, and the sunlit pole too iff |decl| < h.
 	// For h >= 0 the sweep is used even at decl == 0 (great circle through

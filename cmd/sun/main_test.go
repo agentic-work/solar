@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -505,6 +506,313 @@ func TestLatAndLonAreBothRequired(t *testing.T) {
 	for _, args := range [][]string{{"now", "--lat", "10"}, {"now", "--lon", "10"}} {
 		if err := runErr(t, args...); err.Error() != "--lat and --lon are required" {
 			t.Errorf("sun %s: error %q", strings.Join(args, " "), err)
+		}
+	}
+}
+
+// --date names a calendar date, and the day computed is that date even when
+// its midnight does not exist. America/Santiago, America/Havana and
+// Atlantic/Azores start DST at local midnight, which time.ParseInLocation
+// resolves to 23:00 the evening before: 'sun day' and 'sun path' then
+// reported the previous date.
+func TestDateWhoseMidnightDoesNotExist(t *testing.T) {
+	out := runOK(t, "day", "--lat", "-33.45", "--lon", "-70.67", "--date", "2026-09-06", "--tz", "America/Santiago")
+	if !strings.Contains(out, "2026-09-06 -03") {
+		t.Errorf("day: want date 2026-09-06 at UTC-3 in:\n%s", out)
+	}
+	if !strings.Contains(out, "sunrise             07:5") { // 06:55 at UTC-4 the day before
+		t.Errorf("day: want the sunrise of 2026-09-06, about 07:53, in:\n%s", out)
+	}
+	for _, c := range []struct{ tz, date, lat, lon, first string }{
+		{"America/Santiago", "2026-09-06", "-33.45", "-70.67", "2026-09-06T01:00:00-03:00"},
+		{"America/Havana", "2026-03-08", "23.1", "-82.4", "2026-03-08T01:00:00-04:00"},
+		{"Atlantic/Azores", "2026-03-29", "37.74", "-25.67", "2026-03-29T01:00:00Z"},
+	} {
+		out := runOK(t, "path", "--lat", c.lat, "--lon", c.lon, "--date", c.date, "--tz", c.tz, "--step", "1h",
+			"--format", "csv")
+		recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(recs) != 1+24 || recs[1][0] != c.first { // a 23 h day: 01:00..24:00 inclusive
+			t.Errorf("path --date %s --tz %s: %d rows from %s, want 25 from %s",
+				c.date, c.tz, len(recs), recs[1][0], c.first)
+		}
+	}
+	// "Today" is the date of the injected clock in --tz, on such a day too.
+	var out2, errb bytes.Buffer
+	gapDay := time.Date(2026, 9, 6, 15, 0, 0, 0, time.UTC) // 12:00 in Santiago
+	if err := run([]string{"day", "--lat", "-33.45", "--lon", "-70.67", "--tz", "America/Santiago"},
+		&out2, &errb, gapDay); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out2.String(), "2026-09-06 -03") {
+		t.Errorf("day with no --date on the gap day:\n%s", out2.String())
+	}
+}
+
+// A date a zone change deleted is an error, not the day before it.
+func TestDateThatDoesNotExist(t *testing.T) {
+	for _, cmd := range []string{"day", "path"} {
+		err := runErr(t, cmd, "--lat", "-13.83", "--lon", "-171.76", "--date", "2011-12-30", "--tz", "Pacific/Apia")
+		if want := "--date 2011-12-30 does not exist in Pacific/Apia"; !strings.Contains(err.Error(), want) {
+			t.Errorf("sun %s: error %q, want it to contain %q", cmd, err, want)
+		}
+	}
+	if err := runErr(t, "day", "--lat", "0", "--lon", "0", "--date", "2026-02-30"); !strings.Contains(
+		err.Error(), `--date "2026-02-30"`) {
+		t.Errorf("an impossible calendar date: error %q", err)
+	}
+}
+
+// dayRows returns the label and the first word after it (a clock time, on
+// the event rows) of each 'sun day' text row.
+func dayRows(t *testing.T, out string) (labels, clocks []string) {
+	t.Helper()
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		cols := strings.Split(line, "  ")
+		label := cols[0]
+		rest := strings.TrimSpace(strings.TrimPrefix(line, label))
+		labels, clocks = append(labels, label), append(clocks, strings.Fields(rest)[0])
+	}
+	return labels, clocks
+}
+
+func indexOf(t *testing.T, labels []string, label string) int {
+	t.Helper()
+	for i, l := range labels {
+		if l == label {
+			return i
+		}
+	}
+	t.Fatalf("no %q row in %v", label, labels)
+	return -1
+}
+
+// Without --tz the day is the observer's own: the whole-hour offset nearest
+// the longitude. It used to be the UTC day, which at Denver's longitude runs
+// from the afternoon to the next afternoon, so 'sun day' listed the sunset of
+// the evening before (02:31 UTC) below a sunrise nine hours after it.
+func TestDayWithoutTZUsesTheLongitudeZone(t *testing.T) {
+	out := runOK(t, "day", "--lat", "39.74", "--lon", "-104.99", "--date", "2026-06-21")
+	labels, clocks := dayRows(t, out)
+	if clocks[0] != "2026-06-21" || !strings.Contains(out, "2026-06-21 UTC-7") {
+		t.Errorf("want the day 2026-06-21 at UTC-7:\n%s", out)
+	}
+	// USNO, Denver 2026-06-21 at UTC-7: rise 04:32, set 19:31.
+	rise, set := indexOf(t, labels, "sunrise"), indexOf(t, labels, "sunset")
+	if !strings.HasPrefix(clocks[rise], "04:32:") || !strings.HasPrefix(clocks[set], "19:31:") {
+		t.Errorf("sunrise %s, sunset %s; want 04:32 and 19:31 (USNO)", clocks[rise], clocks[set])
+	}
+	for lon, want := range map[string]string{
+		"180": "UTC+12", "-180": "UTC-12", "7.4": " UTC\n", "7.6": "UTC+1", "-7.6": "UTC-1", "82.6": "UTC+6",
+	} {
+		if out := runOK(t, "day", "--lat", "0", "--lon", lon, "--date", "2026-06-21"); !strings.Contains(out, want) {
+			t.Errorf("--lon %s: want zone %q in the date row: %s", lon, want, strings.SplitN(out, "\n", 2)[0])
+		}
+	}
+}
+
+// path, year and analemma take the same default; now keeps UTC, because an
+// instant has no local day to get wrong.
+func TestDefaultZonePerCommand(t *testing.T) {
+	denver := []string{"--lat", "39.74", "--lon", "-104.99"}
+	firstCSV := func(args ...string) []string {
+		t.Helper()
+		recs, err := csv.NewReader(strings.NewReader(runOK(t, append(args, "--format", "csv")...))).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return recs[1]
+	}
+	if row := firstCSV(append([]string{"path", "--date", "2026-06-21"}, denver...)...); row[0] !=
+		"2026-06-21T00:00:00-07:00" {
+		t.Errorf("path: first sample %s, want local midnight at UTC-7", row[0])
+	}
+	if row := firstCSV(append([]string{"analemma", "--year", "2026"}, denver...)...); row[0] !=
+		"2026-01-01T12:00:00-07:00" {
+		t.Errorf("analemma: first sample %s, want 12:00 at UTC-7", row[0])
+	}
+	// 2026-01-01 at Denver: sunrise 14:21 UTC and sunset 23:46 UTC, which is 07:21 and 16:46 at UTC-7.
+	if row := firstCSV(append([]string{"year", "--year", "2026"}, denver...)...); row[0] != "2026-01-01" ||
+		!strings.HasPrefix(row[1], "07:21:") || !strings.HasPrefix(row[2], "16:4") {
+		t.Errorf("year: first row %v, want 2026-01-01 with sunrise 07:21 and sunset about 16:46", row)
+	}
+	out := runOK(t, append([]string{"now", "--time", "2026-06-21T18:00", "--format", "json"}, denver...)...)
+	if !strings.Contains(out, `"time": "2026-06-21T18:00:00Z"`) {
+		t.Errorf("now: a time with no zone is UTC unless --tz says otherwise: %s", out)
+	}
+}
+
+// The rows of 'sun day' are in the order the events happen. A dusk after
+// local midnight belongs to the evening before, and it used to be listed
+// last, under the sunset of the day, as if it were still to come.
+func TestDayRowsAreChronological(t *testing.T) {
+	for _, args := range [][]string{
+		// London, 2026-05-20: astronomical dusk at 00:15 BST, dawn at 01:37.
+		{"day", "--lat", "51.5", "--lon", "-0.12", "--date", "2026-05-20", "--tz", "Europe/London"},
+		// A UTC day at Denver: sunset 02:31, sunrise 11:32.
+		{"day", "--lat", "39.74", "--lon", "-104.99", "--date", "2026-06-21", "--tz", "UTC"},
+		{"day", "--lat", "39.74", "--lon", "-104.99", "--date", "2026-06-21", "--tz", "America/Denver"},
+		// Polar day and night: the rows with no time keep their places.
+		{"day", "--lat", "69.6492", "--lon", "18.9553", "--date", "2026-06-21", "--tz", "Europe/Oslo"},
+		{"day", "--lat", "69.6492", "--lon", "18.9553", "--date", "2026-12-21", "--tz", "Europe/Oslo"},
+	} {
+		labels, clocks := dayRows(t, runOK(t, args...))
+		prev := ""
+		for i, c := range clocks {
+			if labels[i] == "date" || labels[i] == "note" || labels[i] == "day length" || c == "--" {
+				continue
+			}
+			if c < prev {
+				t.Errorf("sun %s: %s at %s is listed after %s", strings.Join(args, " "), labels[i], c, prev)
+			}
+			prev = c
+		}
+		if labels[len(labels)-1] != "day length" {
+			t.Errorf("sun %s: last row is %q, want day length", strings.Join(args, " "), labels[len(labels)-1])
+		}
+	}
+	labels, clocks := dayRows(t, runOK(t, "day", "--lat", "51.5", "--lon", "-0.12", "--date", "2026-05-20",
+		"--tz", "Europe/London"))
+	dusk, dawn := indexOf(t, labels, "astronomical dusk"), indexOf(t, labels, "astronomical dawn")
+	if clocks[dusk] != "00:15:50" || clocks[dawn] != "01:37:43" || dusk != dawn-1 {
+		t.Errorf("London 2026-05-20: astronomical dusk %s (row %d), dawn %s (row %d); want 00:15:50 then 01:37:43",
+			clocks[dusk], dusk, clocks[dawn], dawn)
+	}
+	// On an ordinary day the order is the familiar one, and a missing event
+	// stays where it would have been.
+	labels, clocks = dayRows(t, runOK(t, "day", "--lat", "51.5", "--lon", "-0.12", "--date", "2026-06-21",
+		"--tz", "Europe/London"))
+	want := []string{"date", "astronomical dawn", "nautical dawn", "civil dawn", "sunrise", "golden hour ends",
+		"solar noon", "golden hour starts", "sunset", "civil dusk", "nautical dusk", "astronomical dusk", "day length"}
+	if strings.Join(labels, "|") != strings.Join(want, "|") {
+		t.Errorf("London midsummer rows:\n got %v\nwant %v", labels, want)
+	}
+	if clocks[1] != "--" || clocks[11] != "--" {
+		t.Errorf("London midsummer has no astronomical night: dawn %s, dusk %s", clocks[1], clocks[11])
+	}
+}
+
+// JSON output says an event did not happen with null, never with the zero
+// time's "0001-01-01T00:00:00Z", and gives the day length in seconds.
+func TestJSONMissingEventsAreNull(t *testing.T) {
+	tromso := []string{"--lat", "69.6492", "--lon", "18.9553", "--tz", "Europe/Oslo", "--format", "json"}
+	day := runOK(t, append([]string{"day", "--date", "2026-06-21"}, tromso...)...)
+	for _, want := range []string{`"sunrise": null`, `"astroDusk": null`, `"dayLengthSeconds": 86400,`} {
+		if !strings.Contains(day, want) {
+			t.Errorf("day: no %s in %s", want, day)
+		}
+	}
+	year := runOK(t, append([]string{"year", "--year", "2026"}, tromso...)...)
+	if n := strings.Count(year, `"sunrise": null`); n < 80 {
+		t.Errorf("year: %d rows with a null sunrise, want Tromsø's weeks of polar day and night", n)
+	}
+	for name, out := range map[string]string{"day": day, "year": year} {
+		if strings.Contains(out, "0001-01-01") || strings.Contains(out, `"dayLength":`) {
+			t.Errorf("%s: the zero time or a bare dayLength is in the JSON", name)
+		}
+	}
+}
+
+// --elev -90 is in range, and no point on Earth has the sun below it: the
+// night feature is an empty MultiPolygon, not a ring of identical points.
+func TestNightAtMinus90IsEmpty(t *testing.T) {
+	out := runOK(t, "night", "--time", "2026-03-20T12:00:00Z", "--elev", "-90", "--n", "4")
+	if !strings.Contains(out, `"geometry":{"type":"MultiPolygon","coordinates":[]}`) {
+		t.Errorf("night --elev -90: %s", out)
+	}
+}
+
+// An explicit --year 0 is out of range, like any other year below 1. It used
+// to be taken for "flag not given" and replaced by the current year, with
+// exit status 0.
+func TestYearZeroIsRejected(t *testing.T) {
+	for _, cmd := range []string{"year", "analemma"} {
+		err := runErr(t, cmd, "--lat", "51.5", "--lon", "0", "--year", "0")
+		if want := "--year 0 out of range [1, 9999]"; err.Error() != want {
+			t.Errorf("sun %s --year 0: error %q, want %q", cmd, err, want)
+		}
+		// With no --year it is still the current year of the injected clock.
+		out := runOK(t, cmd, "--lat", "51.5", "--lon", "0", "--format", "csv")
+		if !strings.Contains(out, "\n2026-01-01") {
+			t.Errorf("sun %s with no --year: %.80s", cmd, out)
+		}
+	}
+}
+
+// The algorithm is meant for 1800-2200. A year outside it still computes,
+// with one warning on stderr; a year inside it prints none.
+func TestWarnsOutsideTheSupportedYears(t *testing.T) {
+	obs := []string{"--lat", "0", "--lon", "0"}
+	cases := []struct {
+		args []string
+		year string // "" for no warning
+	}{
+		{append([]string{"year", "--year", "5", "--format", "csv"}, obs...), "5"},
+		{append([]string{"year", "--year", "1799", "--format", "csv"}, obs...), "1799"},
+		{append([]string{"year", "--year", "1800", "--format", "csv"}, obs...), ""},
+		{append([]string{"year", "--year", "2200", "--format", "csv"}, obs...), ""},
+		{append([]string{"year", "--year", "2201", "--format", "csv"}, obs...), "2201"},
+		{append([]string{"analemma", "--year", "9000", "--format", "csv"}, obs...), "9000"},
+		{append([]string{"analemma", "--year", "2026", "--format", "csv"}, obs...), ""},
+		{append([]string{"day", "--date", "1066-10-14"}, obs...), "1066"},
+		{append([]string{"day", "--date", "2026-06-21"}, obs...), ""},
+		{append([]string{"path", "--date", "2500-01-01"}, obs...), "2500"},
+		{append([]string{"now", "--time", "0001-01-01T00:00:00Z"}, obs...), "1"},
+		{append([]string{"now", "--time", "2026-01-01T00:00:00Z"}, obs...), ""},
+		{[]string{"night", "--time", "2300-06-21T00:00:00Z", "--n", "4"}, "2300"},
+		{[]string{"subsolar", "--time", "1700-06-21T00:00:00Z"}, "1700"},
+		{[]string{"subsolar"}, ""},
+	}
+	for _, c := range cases {
+		var out, errb bytes.Buffer
+		if err := run(c.args, &out, &errb, testNow); err != nil {
+			t.Fatalf("sun %s: %v", strings.Join(c.args, " "), err)
+		}
+		want := ""
+		if c.year != "" {
+			want = "sun: warning: year " + c.year + " is outside 1800-2200, the range the algorithm is meant for\n"
+		}
+		if errb.String() != want {
+			t.Errorf("sun %s: stderr %q, want %q", strings.Join(c.args, " "), errb.String(), want)
+		}
+		if out.Len() == 0 {
+			t.Errorf("sun %s: no output", strings.Join(c.args, " "))
+		}
+	}
+}
+
+// 'sun version' names the build. A binary from 'go install ...@v1.2.3' or a
+// plain 'go build' has no -ldflags stamp, and used to print "sun dev".
+func TestBuildVersion(t *testing.T) {
+	info := func(main string, settings ...debug.BuildSetting) func() (*debug.BuildInfo, bool) {
+		return func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{Main: debug.Module{Version: main}, Settings: settings}, true
+		}
+	}
+	rev := debug.BuildSetting{Key: "vcs.revision", Value: "508bb746bb16aaaabbbbccccddddeeeeffff0000"}
+	cases := []struct {
+		name    string
+		stamped string
+		read    func() (*debug.BuildInfo, bool)
+		want    string
+	}{
+		{"an -ldflags stamp wins", "v9.9.9", info("v1.2.3"), "v9.9.9"},
+		{"go install module@version", "dev", info("v1.2.3"), "v1.2.3"},
+		{"a pseudo-version from a checkout", "dev", info("v0.0.0-20261206142403-508bb746bb16+dirty", rev),
+			"v0.0.0-20261206142403-508bb746bb16+dirty"},
+		{"a toolchain that only records the commit", "dev",
+			info("(devel)", debug.BuildSetting{Key: "vcs", Value: "git"}, rev), "dev+508bb746bb16"},
+		{"a short revision is used whole", "dev", info("", debug.BuildSetting{Key: "vcs.revision", Value: "abc"}),
+			"dev+abc"},
+		{"no version and no commit", "dev", info("(devel)", debug.BuildSetting{Key: "vcs", Value: "git"}), "dev"},
+		{"a test binary", "dev", info(""), "dev"},
+		{"no build information", "dev", func() (*debug.BuildInfo, bool) { return nil, false }, "dev"},
+	}
+	for _, c := range cases {
+		if got := buildVersion(c.stamped, c.read); got != c.want {
+			t.Errorf("%s: buildVersion = %q, want %q", c.name, got, c.want)
 		}
 	}
 }

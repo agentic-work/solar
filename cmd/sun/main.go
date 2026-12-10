@@ -20,6 +20,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,7 +49,47 @@ Commands:
 Run "sun <command> -h" for the flags of one command.
 `
 
+// version is set by a release build (-ldflags "-X main.version=v1.2.3");
+// buildVersion finds one for every other build.
 var version = "dev"
+
+// revisionLength is how much of a commit hash 'sun version' prints: the
+// twelve characters Go uses in a pseudo-version.
+const revisionLength = 12
+
+// buildVersion is what 'sun version' prints. A binary from 'go install
+// module@version' or a plain 'go build' carries no -ldflags stamp, but the
+// toolchain records the module version, or at least the commit, in the binary;
+// "dev" is left only for a build with neither, such as a test binary.
+func buildVersion(stamped string, read func() (*debug.BuildInfo, bool)) string {
+	if stamped != "dev" {
+		return stamped
+	}
+	info, ok := read()
+	if !ok {
+		return stamped
+	}
+	if v := info.Main.Version; v != "" && v != "(devel)" {
+		return v
+	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" {
+			return stamped + "+" + s.Value[:min(len(s.Value), revisionLength)]
+		}
+	}
+	return stamped
+}
+
+// The algorithm is meant for these years (docs/ACCURACY.md); outside them a
+// command still answers, with a warning.
+const firstYear, lastYear = 1800, 2200
+
+func warnYear(stderr io.Writer, year int) {
+	if year < firstYear || year > lastYear {
+		fmt.Fprintf(stderr, "sun: warning: year %d is outside %d-%d, the range the algorithm is meant for\n",
+			year, firstYear, lastYear)
+	}
+}
 
 // exit is os.Exit; tests replace it to observe the status main exits with.
 var exit = os.Exit
@@ -96,7 +137,7 @@ func run(args []string, stdout, stderr io.Writer, now time.Time) error {
 	case "subsolar":
 		return cmdSubsolar(rest, stdout, stderr, now)
 	case "version":
-		_, err := fmt.Fprintln(stdout, "sun", version)
+		_, err := fmt.Fprintln(stdout, "sun", buildVersion(version, debug.ReadBuildInfo))
 		return err
 	default:
 		return fmt.Errorf("unknown command %q (run \"sun help\")", cmd)
@@ -108,6 +149,11 @@ type common struct {
 	lat, lon float64
 	tz       string
 	format   string
+	// localDay is set by the commands that work on a local calendar day, year
+	// or wall clock. Without --tz they use the observer's longitude zone, not
+	// UTC: a UTC day at 105 deg W runs from one local afternoon to the next,
+	// so it holds the sunset of one local day and the sunrise of the next.
+	localDay bool
 }
 
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
@@ -137,7 +183,12 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 func (c *common) register(fs *flag.FlagSet, formats string) {
 	fs.Float64Var(&c.lat, "lat", 0, "observer latitude in degrees, north positive")
 	fs.Float64Var(&c.lon, "lon", 0, "observer longitude in degrees, east positive")
-	fs.StringVar(&c.tz, "tz", "UTC", `IANA time zone for dates and output, e.g. "America/Denver", or "Local"`)
+	tzDefault := "UTC"
+	if c.localDay {
+		tzDefault = "the whole-hour offset nearest --lon, e.g. UTC-7 at 105 W"
+	}
+	fs.StringVar(&c.tz, "tz", "",
+		`IANA time zone for dates and output, e.g. "America/Denver", or "Local"; default `+tzDefault)
 	fs.StringVar(&c.format, "format", "text", "output format: "+formats)
 }
 
@@ -154,7 +205,25 @@ func (c *common) validate(fs *flag.FlagSet, allowed ...string) (*time.Location, 
 	if !slices.Contains(allowed, c.format) {
 		return nil, fmt.Errorf("--format %q: want one of %s", c.format, strings.Join(allowed, ", "))
 	}
-	return loadLocation(c.tz)
+	switch {
+	case c.tz != "":
+		return loadLocation(c.tz)
+	case c.localDay:
+		return longitudeZone(c.lon), nil
+	default:
+		return time.UTC, nil
+	}
+}
+
+// longitudeZone is the fixed zone a whole number of hours from UTC that is
+// nearest to local mean solar time at lon: 15 degrees to the hour. It is not
+// the civil zone, which --tz names, but its day is the observer's day.
+func longitudeZone(lon float64) *time.Location {
+	hours := int(math.Round(lon / 15))
+	if hours == 0 {
+		return time.UTC
+	}
+	return time.FixedZone(fmt.Sprintf("UTC%+d", hours), hours*3600)
 }
 
 // inRange rejects values outside [lo, hi]. strconv.ParseFloat accepts "NaN"
@@ -198,11 +267,12 @@ func parseInstant(s string, loc *time.Location, now time.Time) (time.Time, error
 	return time.Time{}, fmt.Errorf("--time %q: want RFC 3339 or YYYY-MM-DDTHH:MM", s)
 }
 
-// yearOrNow returns year, or the current year in loc when year is 0 (the
-// flag's unset value). The range is the one time.Time can marshal as RFC 3339
-// JSON; outside it the json format would fail after all the work was done.
-func yearOrNow(year int, loc *time.Location, now time.Time) (int, error) {
-	if year == 0 {
+// yearOrNow returns year, or the current year in loc when --year was not
+// given. An explicit 0 is a year like any other, and out of range. The range
+// is the one time.Time can marshal as RFC 3339 JSON; outside it the json
+// format would fail after all the work was done.
+func yearOrNow(fs *flag.FlagSet, year int, loc *time.Location, now time.Time) (int, error) {
+	if !isSet(fs, "year") {
 		return now.In(loc).Year(), nil
 	}
 	if year < 1 || year > 9999 {
@@ -211,17 +281,26 @@ func yearOrNow(year int, loc *time.Location, now time.Time) (int, error) {
 	return year, nil
 }
 
-// parseDate accepts YYYY-MM-DD in loc, or "" for today in loc.
+// parseDate accepts YYYY-MM-DD in loc, or "" for today in loc, and returns
+// an instant inside that local day, which is all the library needs to select
+// it. For a date that is local noon, not midnight: a zone that starts DST at
+// midnight has no midnight that day, and time resolves it to the evening
+// before (America/Santiago 2026-09-06 00:00 is 2026-09-05 23:00). Noon of a
+// date a zone change deleted lands on another date, which is reported.
 func parseDate(s string, loc *time.Location, now time.Time) (time.Time, error) {
 	if s == "" {
-		y, m, d := now.In(loc).Date()
-		return time.Date(y, m, d, 0, 0, 0, 0, loc), nil
+		return now.In(loc), nil
 	}
-	t, err := time.ParseInLocation("2006-01-02", s, loc)
+	date, err := time.Parse("2006-01-02", s)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("--date %q: want YYYY-MM-DD", s)
 	}
-	return t, nil
+	y, m, d := date.Date()
+	noon := time.Date(y, m, d, 12, 0, 0, 0, loc)
+	if ny, nm, nd := noon.Date(); ny != y || nm != m || nd != d {
+		return time.Time{}, fmt.Errorf("--date %s does not exist in %s: a zone change skipped it", s, loc)
+	}
+	return noon, nil
 }
 
 func writeJSON(w io.Writer, v any) error {
@@ -260,6 +339,7 @@ func cmdNow(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, t.Year())
 	p := solar.Compute(t, c.lat, c.lon)
 	if c.format == "json" {
 		return writeJSON(stdout, p)
@@ -282,7 +362,7 @@ func cmdNow(args []string, stdout, stderr io.Writer, now time.Time) error {
 
 func cmdDay(args []string, stdout, stderr io.Writer, now time.Time) error {
 	fs := newFlagSet("day", stderr)
-	var c common
+	c := common{localDay: true}
 	c.register(fs, "text, json")
 	date := fs.String("date", "", "local calendar date YYYY-MM-DD in --tz; default today")
 	if err := parseFlags(fs, args); err != nil {
@@ -296,6 +376,7 @@ func cmdDay(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, day.Year())
 	ev := solar.DayEvents(day, c.lat, c.lon)
 	if c.format == "json" {
 		return writeJSON(stdout, ev)
@@ -308,25 +389,54 @@ func cmdDay(args []string, stdout, stderr io.Writer, now time.Time) error {
 	case ev.PolarNight:
 		tw.row("note", "polar night: the sun does not rise")
 	}
-	tw.row("astronomical dawn", clock(ev.AstroDawn))
-	tw.row("nautical dawn", clock(ev.NauticalDawn))
-	tw.row("civil dawn", clock(ev.CivilDawn))
-	tw.row("sunrise", clock(ev.Sunrise))
-	tw.row("golden hour ends", clock(ev.GoldenAM))
-	tw.row("solar noon", fmt.Sprintf("%s  (elevation %s°, azimuth %s°)",
-		clock(ev.SolarNoon), f(ev.NoonElevation, 2), f(ev.NoonAzimuth, 2)))
-	tw.row("golden hour starts", clock(ev.GoldenPM))
-	tw.row("sunset", clock(ev.Sunset))
-	tw.row("civil dusk", clock(ev.CivilDusk))
-	tw.row("nautical dusk", clock(ev.NauticalDusk))
-	tw.row("astronomical dusk", clock(ev.AstroDusk))
+	for _, r := range chronological([]eventRow{
+		{label: "astronomical dawn", at: ev.AstroDawn},
+		{label: "nautical dawn", at: ev.NauticalDawn},
+		{label: "civil dawn", at: ev.CivilDawn},
+		{label: "sunrise", at: ev.Sunrise},
+		{label: "golden hour ends", at: ev.GoldenAM},
+		{label: "solar noon", at: ev.SolarNoon,
+			note: fmt.Sprintf("  (elevation %s°, azimuth %s°)", f(ev.NoonElevation, 2), f(ev.NoonAzimuth, 2))},
+		{label: "golden hour starts", at: ev.GoldenPM},
+		{label: "sunset", at: ev.Sunset},
+		{label: "civil dusk", at: ev.CivilDusk},
+		{label: "nautical dusk", at: ev.NauticalDusk},
+		{label: "astronomical dusk", at: ev.AstroDusk},
+	}) {
+		tw.row(r.label, clock(r.at)+r.note)
+	}
 	tw.row("day length", hm(ev.DayLength))
 	return tw.flush()
 }
 
+// eventRow is one line of the day table.
+type eventRow struct {
+	label string
+	at    time.Time // zero: the event does not happen that day
+	note  string
+	key   time.Time // sort key, set by chronological
+}
+
+// chronological sorts the rows of a day, given in the order of an ordinary
+// day, into the order the events happen. An evening event can fall after
+// local midnight and so on the next date: astronomical dusk at 00:15 in
+// London in May is the dusk of the evening before, and comes before that
+// day's dawn. A row with no time stays behind the row it followed.
+func chronological(rows []eventRow) []eventRow {
+	var last time.Time
+	for i := range rows {
+		if !rows[i].at.IsZero() {
+			last = rows[i].at
+		}
+		rows[i].key = last
+	}
+	slices.SortStableFunc(rows, func(a, b eventRow) int { return a.key.Compare(b.key) })
+	return rows
+}
+
 func cmdPath(args []string, stdout, stderr io.Writer, now time.Time) error {
 	fs := newFlagSet("path", stderr)
-	var c common
+	c := common{localDay: true}
 	c.register(fs, "text, csv, json")
 	date := fs.String("date", "", "local calendar date YYYY-MM-DD in --tz; default today")
 	step := fs.Duration("step", 30*time.Minute, "sample interval, e.g. 10m or 1h")
@@ -344,12 +454,13 @@ func cmdPath(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, day.Year())
 	return writeSamples(stdout, c.format, solar.Path(day, c.lat, c.lon, *step))
 }
 
 func cmdAnalemma(args []string, stdout, stderr io.Writer, now time.Time) error {
 	fs := newFlagSet("analemma", stderr)
-	var c common
+	c := common{localDay: true}
 	c.register(fs, "text, csv, json")
 	year := fs.Int("year", 0, "calendar year; default this year")
 	at := fs.String("clock", "12:00", "wall-clock time HH:MM in --tz")
@@ -364,10 +475,11 @@ func cmdAnalemma(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("--clock %q: want HH:MM", *at)
 	}
-	y, err := yearOrNow(*year, loc, now)
+	y, err := yearOrNow(fs, *year, loc, now)
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, y)
 	ref := time.Date(y, 1, 1, hhmm.Hour(), hhmm.Minute(), 0, 0, loc)
 	return writeSamples(stdout, c.format, solar.Analemma(y, c.lat, c.lon, ref))
 }
@@ -395,7 +507,7 @@ func writeSamples(w io.Writer, format string, s []solar.Sample) error {
 
 func cmdYear(args []string, stdout, stderr io.Writer, now time.Time) error {
 	fs := newFlagSet("year", stderr)
-	var c common
+	c := common{localDay: true}
 	c.register(fs, "text, csv, json")
 	year := fs.Int("year", 0, "calendar year; default this year")
 	if err := parseFlags(fs, args); err != nil {
@@ -405,10 +517,11 @@ func cmdYear(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	y, err := yearOrNow(*year, loc, now)
+	y, err := yearOrNow(fs, *year, loc, now)
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, y)
 	rows := solar.Year(y, c.lat, c.lon, loc)
 	switch c.format {
 	case "json":
@@ -456,6 +569,7 @@ func cmdNight(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, t.UTC().Year())
 	rings := solar.NightPolygon(t, *elev, *n)
 	polys := make([][][][2]float64, len(rings))
 	for i, r := range rings {
@@ -521,6 +635,7 @@ func cmdSubsolar(args []string, stdout, stderr io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	warnYear(stderr, t.UTC().Year())
 	lat, lon := solar.Subsolar(t)
 	if *format == "json" {
 		return writeJSON(stdout, struct {

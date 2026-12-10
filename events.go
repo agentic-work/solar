@@ -15,9 +15,15 @@ const (
 )
 
 const (
-	scanStep   = 10 * time.Minute // bracketing step
-	rootTol    = time.Second      // stop bisection / golden-section below this bracket
-	noonWindow = time.Hour        // golden-section half-width around the HA=0 estimate
+	scanStep = 10 * time.Minute // bracketing step
+	rootTol  = time.Second      // stop bisection / golden-section below this bracket
+)
+
+// The hour angle rises 360 degrees from one meridian transit to the next,
+// which is a mean solar day: 24 h give or take 30 s over the year.
+const (
+	solarDay         = 24 * time.Hour
+	hourAnglePerHour = 15.0 // degrees
 )
 
 // invPhi is 1/phi = (sqrt(5)-1)/2, the golden-section shrink factor.
@@ -31,23 +37,51 @@ const invPhi = 0.6180339887498949
 // knots to daySampler.spill, so only such days allocate.
 const knotBuf = 160
 
-// dayBounds returns local midnight at the start of day's calendar date and
-// the next local midnight. time.Date normalises a nonexistent midnight (a
-// calendar day deleted by a zone change, e.g. Pacific/Apia 2011-12-30) to an
-// instant that may not be after start, so the next date that exists is used.
-// No zone has deleted more than one consecutive calendar day, so two tries
-// suffice.
+// dayBounds returns the first instant of day's local calendar date and the
+// first instant of the next calendar date that exists. Both are local
+// midnight unless a zone change removed it.
 func dayBounds(day time.Time) (start, end time.Time) {
 	loc := day.Location()
 	y, m, d := day.Date()
-	start = time.Date(y, m, d, 0, 0, 0, 0, loc)
-	for k := 1; k <= 2; k++ {
-		end = time.Date(y, m, d+k, 0, 0, 0, 0, loc)
-		if end.After(start) {
-			break
+	return dateStart(y, m, d, loc), dateStart(y, m, d+1, loc)
+}
+
+// dateStart returns the first instant in loc whose calendar date is y-m-d or,
+// when a zone change deleted that date (Pacific/Apia 2011-12-30), the first
+// instant of the next date that exists.
+//
+// time.Date does not promise that instant when a zone change skips or repeats
+// local midnight; it returns a time that is right in one of the two offsets.
+//
+// Skipped: west of UTC it picks the old offset, which lands on the evening
+// before (America/Havana 2026-03-08 00:00 becomes 2026-03-07 23:00). The date
+// then starts at the change itself, where the old offset's period ends. East
+// of UTC (Africa/Cairo) it picks the instant of the change already.
+//
+// Repeated: east of UTC it picks the second midnight (Asia/Amman 2021-10-29,
+// when 01:00 became 00:00), but the date began an hour earlier, at midnight
+// in the offset that was ending.
+func dateStart(y int, m time.Month, d int, loc *time.Location) time.Time {
+	want := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	t := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	if civilDate(t).Before(want) {
+		_, t = t.ZoneBounds()
+		return t
+	}
+	if since, _ := t.ZoneBounds(); !since.IsZero() {
+		if last := since.Add(-time.Nanosecond); !civilDate(last).Before(want) {
+			_, offset := last.Zone()
+			t = want.Add(-time.Duration(offset) * time.Second).In(loc)
 		}
 	}
-	return start, end
+	return t
+}
+
+// civilDate is t's calendar date as a UTC midnight, so that two dates can be
+// compared whatever the offsets of the instants they came from.
+func civilDate(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
 // knot is one geometric-elevation evaluation at an offset from local midnight.
@@ -229,13 +263,44 @@ func (s *daySampler) crossing(h float64) (up, down event, above time.Duration) {
 	return up, down, above
 }
 
-// noon returns the offset of maximum elevation near hour angle 0. It differs
-// from HA=0 (USNO's "transit") by under a minute because the declination
-// drifts during the day; docs/ACCURACY.md compares both.
+// noon returns the offset of solar noon: the upper meridian transit, where the
+// hour angle is 0 and the sun is due south or due north. That is what NOAA
+// calls solar noon and USNO "upper transit".
+//
+// It is the first transit inside the day. The three candidates a solar day
+// apart cover every case: a 23 h day whose transit falls before the estimate,
+// a 25 h day with two transits, and a day with none, which happens when the
+// zone is about half a day from local solar time (UTC at the antimeridian):
+// transits are up to 30 s more than 24 h apart, so a day can begin just after
+// one and end just before the next. Then the nearest transit is returned,
+// which is outside the day.
 func (s *daySampler) noon() time.Duration {
-	ha0 := Compute(s.start, s.lat, s.lon).HourAngle
-	est := time.Duration(math.Mod(360-ha0, 360) / 15 * float64(time.Hour))
-	return s.extremum(est-noonWindow, est+noonWindow, true).o
+	ha := Compute(s.start, s.lat, s.lon).HourAngle
+	next := time.Duration(math.Mod(360-ha, 360) / hourAnglePerHour * float64(time.Hour)) // in [0, 24 h)
+	nearest, nearestGap := time.Duration(0), time.Duration(math.MaxInt64)
+	for k := -1; k <= 1; k++ {
+		o := s.transit(next + time.Duration(k)*solarDay)
+		if o >= 0 && o < s.span {
+			return o
+		}
+		if gap := max(-o, o-s.span); gap < nearestGap {
+			nearest, nearestGap = o, gap
+		}
+	}
+	return nearest
+}
+
+// transit refines an offset within minutes of a meridian transit to the
+// transit itself. The hour angle there is the error, and it grows by
+// hourAnglePerHour to within 0.03 %, so each step divides the error by more
+// than a thousand: two steps from a minute away leave less than a
+// millisecond.
+func (s *daySampler) transit(o time.Duration) time.Duration {
+	for range 2 {
+		ha := Compute(s.start.Add(o), s.lat, s.lon).HourAngle
+		o -= time.Duration(ha / hourAnglePerHour * float64(time.Hour))
+	}
+	return o
 }
 
 // sun returns sunrise, sunset, day length and polar flags for the -0.833° threshold.
@@ -252,13 +317,27 @@ func (s *daySampler) sun() (rise, set event, length time.Duration, polarDay, pol
 }
 
 // DayEvents returns the sun events for the local calendar day containing day
-// (Y/M/D in day.Location()), searched from local midnight to the next local
-// midnight (23 h / 25 h on DST transition days). All times are in
-// day.Location(); events that do not occur are the zero time.Time.
+// (Y/M/D in day.Location()), searched from the first instant of that date to
+// the first instant of the next: local midnight to local midnight, 23 h or
+// 25 h apart on DST transition days, except where a zone change skips
+// midnight and the date starts later (01:00 in America/Havana on the day DST
+// starts). Any instant inside the day selects it; noon is a safe choice,
+// because a skipped midnight is an instant of the day before. All times are
+// in day.Location(); events that do not occur are the zero time.Time.
 //
-// DayLength is the total time the sun is above -0.833° during the day, which
-// equals Sunset-Sunrise on ordinary days, the length of the local day (24h,
-// or 23h/25h across a DST change) on polar day, and 0 on polar night.
+// Each event is the first crossing of its kind inside that day, so an event
+// belongs to the calendar date it happens on, as in an almanac. An evening
+// event that falls after local midnight is therefore on the next date's
+// Events, where it comes before the morning ones: astronomical dusk at 00:15
+// and dawn at 01:37 in London in late May, sunset at 00:03 and sunrise at
+// 01:17 in Tromso in mid May, and every day when the zone is far from local
+// solar time (a UTC day in Denver holds the sunset of one local evening and
+// the sunrise of the next morning). Do not assume Sunrise is before Sunset.
+//
+// DayLength is the total time the sun is above -0.833° during the day. That
+// is Sunset-Sunrise when the sun rises and then sets within the day, the
+// length of the local day (24h, or 23h/25h across a DST change) on polar day,
+// and 0 on polar night.
 func DayEvents(day time.Time, lat, lon float64) Events {
 	start, end := dayBounds(day)
 	var s daySampler
@@ -288,8 +367,9 @@ func DayEvents(day time.Time, lat, lon float64) Events {
 // Crossings returns the first instants during the local calendar day
 // containing day at which the sun's geometric elevation rises through, and
 // falls through, elevationDeg. Either is the zero time.Time when that
-// crossing does not happen that day. It runs the same search as DayEvents,
-// so Crossings(day, lat, lon, -6) equals (CivilDawn, CivilDusk).
+// crossing does not happen that day, and down is before up when the descent
+// comes first (see DayEvents). It runs the same search as DayEvents, so
+// Crossings(day, lat, lon, -6) equals (CivilDawn, CivilDusk).
 func Crossings(day time.Time, lat, lon, elevationDeg float64) (up, down time.Time) {
 	start, end := dayBounds(day)
 	var s daySampler
@@ -307,8 +387,15 @@ func Year(year int, lat, lon float64, loc *time.Location) []DaySummary {
 	}
 	rows := make([]DaySummary, 0, 366)
 	var s daySampler // one stack value, reset for each day of the year
-	start, end := dayBounds(time.Date(year, 1, 1, 12, 0, 0, 0, loc))
-	for start.Year() == year {
+	// The loop counts calendar days, so it ends whatever the zone does. Noon
+	// of a deleted date resolves to a neighbouring date: that day is either
+	// the row before or outside the year, and is skipped.
+	days := time.Date(year, 12, 31, 0, 0, 0, 0, time.UTC).YearDay()
+	for d := 1; d <= days; d++ {
+		start, end := dayBounds(time.Date(year, 1, d, 12, 0, 0, 0, loc))
+		if start.Year() != year || len(rows) > 0 && !start.After(rows[len(rows)-1].Date) {
+			continue
+		}
 		s.reset(start, end, lat, lon)
 		rise, set, length, polarDay, polarNight := s.sun()
 		noon := start.Add(s.noon())
@@ -317,7 +404,6 @@ func Year(year int, lat, lon float64, loc *time.Location) []DaySummary {
 			DayLength: length, PolarDay: polarDay, PolarNight: polarNight,
 			NoonElevation: Compute(noon, lat, lon).Elevation,
 		})
-		start, end = dayBounds(end)
 	}
 	return rows
 }

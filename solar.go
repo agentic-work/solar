@@ -34,7 +34,7 @@ type Position struct {
 	GeometricElevation float64   `json:"geometricElevation"` // degrees, no refraction
 	Zenith             float64   `json:"zenith"`             // 90 - Elevation
 	Declination        float64   `json:"declination"`        // degrees
-	RightAscension     float64   `json:"rightAscension"`     // degrees
+	RightAscension     float64   `json:"rightAscension"`     // degrees, [0,360)
 	EquationOfTime     float64   `json:"equationOfTime"`     // minutes
 	HourAngle          float64   `json:"hourAngle"`          // degrees, negative before solar noon
 	SubsolarLat        float64   `json:"subsolarLat"`        // degrees
@@ -72,6 +72,7 @@ func sunEphemeris(t time.Time) ephemeris {
 	eps0 := 23 + (26+(21.448-jc*(46.815+jc*(0.00059-jc*0.001813)))/60)/60
 	eps := (eps0 + 0.00256*math.Cos(omega)) * deg2rad
 	ra := math.Atan2(math.Cos(eps)*math.Sin(appLong), math.Cos(appLong)) * rad2deg
+	ra = math.Mod(ra+360, 360) // Atan2 gives (-180, 180]; right ascension is quoted in [0, 360)
 	decl := math.Asin(math.Sin(eps)*math.Sin(appLong)) * rad2deg
 	y := math.Tan(eps / 2)
 	y *= y

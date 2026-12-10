@@ -122,7 +122,11 @@ func TestDayEventsCrossingPrecision(t *testing.T) {
 			t.Errorf("%s elevation = %.5f, want %.3f", c.name, e, c.h)
 		}
 	}
-	// SolarNoon is the maximum: ±1 min must not be higher.
+	// SolarNoon is the transit, and at this latitude on a solstice the sun is
+	// no higher a minute either side of it.
+	if ha := Compute(ev.SolarNoon, lat, lon).HourAngle; math.Abs(ha) > 1e-4 {
+		t.Errorf("hour angle at SolarNoon = %.6f deg, want 0", ha)
+	}
 	e0 := Compute(ev.SolarNoon, lat, lon).GeometricElevation
 	for _, d := range []time.Duration{-time.Minute, time.Minute} {
 		if e := Compute(ev.SolarNoon.Add(d), lat, lon).GeometricElevation; e > e0 {
@@ -525,10 +529,13 @@ func TestDayEventsLongLocalDay(t *testing.T) {
 
 // fuzzZones mixes ordinary zones with ones whose history has unusual local
 // days: Sitka's ~48 h day (1867), Apia's deleted day (2011), Kiritimati's
-// skipped day (1994), Lord Howe's 30 min DST and Troll's 2 h DST.
+// skipped day (1994), Lord Howe's 30 min DST, Troll's 2 h DST, midnights that
+// DST skips west of UTC (Havana, Santiago, Azores) and east of it (Cairo), and
+// one that happens twice (Amman).
 var fuzzZones = []string{
 	"UTC", "America/Sitka", "America/Juneau", "Pacific/Apia", "Pacific/Kiritimati",
 	"Australia/Lord_Howe", "Europe/Oslo", "America/Denver", "Asia/Kathmandu", "Antarctica/Troll",
+	"America/Havana", "America/Santiago", "Atlantic/Azores", "Africa/Cairo", "Asia/Amman",
 }
 
 // FuzzDayEvents checks that DayEvents never panics and returns a coherent
@@ -539,6 +546,11 @@ func FuzzDayEvents(f *testing.F) {
 	f.Add(time.Date(2011, 12, 29, 12, 0, 0, 0, time.UTC).Unix(), -13.83, -171.76, uint8(3))
 	f.Add(time.Date(2026, 6, 21, 0, 0, 0, 0, time.UTC).Unix(), 69.6492, 18.9553, uint8(6))
 	f.Add(time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC).Unix(), 39.74, -104.99, uint8(7))
+	f.Add(time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC).Unix(), 23.1, -82.4, uint8(10))
+	f.Add(time.Date(2026, 9, 6, 12, 0, 0, 0, time.UTC).Unix(), -33.45, -70.67, uint8(11))
+	f.Add(time.Date(2026, 3, 29, 12, 0, 0, 0, time.UTC).Unix(), 37.74, -25.67, uint8(12))
+	f.Add(time.Date(2021, 10, 28, 21, 30, 0, 0, time.UTC).Unix(), 31.95, 35.93, uint8(14))
+	f.Add(time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC).Unix(), 10.0, 180.0, uint8(0)) // a day with no transit
 	locs := make([]*time.Location, len(fuzzZones))
 	for i, name := range fuzzZones {
 		locs[i] = mustLoc(f, name)
@@ -554,7 +566,19 @@ func FuzzDayEvents(f *testing.F) {
 		lon = math.Mod(lon, 360)
 		day := time.Unix(unix, 0).In(locs[int(zone)%len(locs)])
 		start, end := dayBounds(day)
+		// The day starts at the first instant that carries day's date and is
+		// not empty. (It need not contain day: Sitka's 1867 dates are not
+		// contiguous.)
+		if civilDate(start) != civilDate(day) || !civilDate(start.Add(-time.Nanosecond)).Before(civilDate(day)) {
+			t.Errorf("day %v: start %v is not the first instant of that date", day, start)
+		}
+		if !end.After(start) || !civilDate(end).After(civilDate(day)) {
+			t.Errorf("day %v: end %v is not the start of a later date (start %v)", day, end, start)
+		}
 		ev := DayEvents(day, lat, lon)
+		if !ev.Date.Equal(start) {
+			t.Errorf("day %v: Events.Date %v, want %v", day, ev.Date, start)
+		}
 		for _, e := range []struct {
 			name string
 			at   time.Time
@@ -571,6 +595,20 @@ func FuzzDayEvents(f *testing.F) {
 		}
 		if ev.DayLength < 0 || ev.DayLength > end.Sub(start) {
 			t.Errorf("DayLength %v outside [0, %v]", ev.DayLength, end.Sub(start))
+		}
+		// SolarNoon is a meridian transit: the one in the day if the day has one.
+		if ha := Compute(ev.SolarNoon, lat, lon).HourAngle; math.Abs(ha) > 1e-3 {
+			t.Errorf("hour angle at SolarNoon %v = %v deg, want 0", ev.SolarNoon, ha)
+		}
+		if ev.SolarNoon.Before(start) || !ev.SolarNoon.Before(end) {
+			for o := time.Duration(0); o < end.Sub(start); o += time.Minute {
+				a := Compute(start.Add(o), lat, lon).HourAngle
+				b := Compute(start.Add(min(o+time.Minute, end.Sub(start)-1)), lat, lon).HourAngle
+				if a < 0 && b >= 0 {
+					t.Fatalf("SolarNoon %v is outside the day [%v, %v), which has a transit at about %v",
+						ev.SolarNoon, start, end, start.Add(o))
+				}
+			}
 		}
 		crossed := !ev.Sunrise.IsZero() || !ev.Sunset.IsZero()
 		polar := ev.PolarDay || ev.PolarNight
@@ -618,5 +656,276 @@ func TestDayEventsAllocatesOnlyPast26Hours(t *testing.T) {
 			t.Errorf("%s %s (%v long): %v allocations per call, want allocations = %v",
 				c.zone, start.Format("2006-01-02"), end.Sub(start), n, c.allocs)
 		}
+	}
+}
+
+// midnightGaps are zones that start DST at local midnight west of UTC: the
+// midnight of gapDay does not exist, and time.Date resolves it backwards, to
+// 23:00 on the day before. The day then starts at 01:00 and is 23 h long.
+var midnightGaps = []struct {
+	zone     string
+	lat, lon float64
+	m        time.Month
+	d        int
+}{
+	{"America/Santiago", -33.45, -70.67, 9, 6},
+	{"America/Havana", 23.1, -82.4, 3, 8},
+	{"Atlantic/Azores", 37.74, -25.67, 3, 29},
+}
+
+// Year used to feed each day's end back into dayBounds. The end of the day
+// before a midnight gap was 23:00 on that same day, so the loop never advanced
+// and appended rows until the process ran out of memory.
+func TestYearMidnightGapZones(t *testing.T) {
+	for _, c := range midnightGaps {
+		loc := mustLoc(t, c.zone)
+		rows := Year(2026, c.lat, c.lon, loc)
+		if len(rows) != 365 {
+			t.Fatalf("%s: Year(2026) = %d rows, want 365", c.zone, len(rows))
+		}
+		for i, r := range rows {
+			want := time.Date(2026, 1, 1+i, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+			if got := r.Date.Format("2006-01-02"); got != want {
+				t.Fatalf("%s: row %d is %s, want %s", c.zone, i, got, want)
+			}
+			if i > 0 && !r.Date.After(rows[i-1].Date) {
+				t.Fatalf("%s: row %d (%v) is not after row %d (%v)", c.zone, i, r.Date, i-1, rows[i-1].Date)
+			}
+			if r.Sunrise.IsZero() || r.Sunrise.Format("2006-01-02") != want {
+				t.Errorf("%s %s: sunrise %v is not on that date", c.zone, want, r.Sunrise)
+			}
+		}
+	}
+}
+
+// The day whose midnight does not exist starts at the first instant that
+// carries its date (01:00), not at 23:00 the evening before, and the day
+// before it ends there.
+func TestDayBoundsMidnightGap(t *testing.T) {
+	for _, c := range midnightGaps {
+		loc := mustLoc(t, c.zone)
+		first := time.Date(2026, c.m, c.d, 1, 0, 0, 0, loc)
+		if got := time.Date(2026, c.m, c.d, 0, 0, 0, 0, loc); got.Day() == c.d {
+			t.Fatalf("%s: setup: midnight %v exists", c.zone, got)
+		}
+		start, end := dayBounds(time.Date(2026, c.m, c.d, 15, 0, 0, 0, loc))
+		if !start.Equal(first) || end.Sub(start) != 23*time.Hour {
+			t.Errorf("%s: gap day is [%v, %v), want 23 h from %v", c.zone, start, end, first)
+		}
+		start, end = dayBounds(time.Date(2026, c.m, c.d-1, 15, 0, 0, 0, loc))
+		if !end.Equal(first) || end.Sub(start) != 24*time.Hour {
+			t.Errorf("%s: the day before is [%v, %v), want 24 h ending %v", c.zone, start, end, first)
+		}
+
+		ev := DayEvents(time.Date(2026, c.m, c.d, 15, 0, 0, 0, loc), c.lat, c.lon)
+		if !ev.Date.Equal(first) {
+			t.Errorf("%s: Events.Date = %v, want %v", c.zone, ev.Date, first)
+		}
+		for name, at := range map[string]time.Time{"Sunrise": ev.Sunrise, "Sunset": ev.Sunset} {
+			if at.Before(first) || !at.Before(end.Add(24*time.Hour)) || at.Day() != c.d {
+				t.Errorf("%s: %s %v is not on the gap day", c.zone, name, at)
+			}
+		}
+		if n := len(Path(ev.Date, c.lat, c.lon, time.Hour)); n != 24 {
+			t.Errorf("%s: Path over the 23 h gap day has %d hourly samples, want 24", c.zone, n)
+		}
+	}
+	// Mainland Chile, 2026-09-06: sunrise 07:53 at UTC-3 (it was 06:55 at UTC-4 the day before).
+	santiago := mustLoc(t, "America/Santiago")
+	ev := DayEvents(time.Date(2026, 9, 6, 12, 0, 0, 0, santiago), -33.45, -70.67)
+	near(t, "Santiago gap-day Sunrise", ev.Sunrise, at(santiago, 2026, 9, 6, 7, 53), usnoTol)
+}
+
+// Pacific/Kiritimati skipped 1994-12-31 when it moved from UTC-10 to UTC+14:
+// the instant after 1994-12-30 was 1995-01-01 00:00. 1994 has 364 days
+// there, and noon of its last calendar date resolves into 1995, which Year
+// must leave to 1995.
+func TestYearEndsOnDeletedDay(t *testing.T) {
+	loc := mustLoc(t, "Pacific/Kiritimati")
+	rows := Year(1994, 1.87, -157.4, loc)
+	if len(rows) != 364 {
+		t.Fatalf("Year(1994, Kiritimati) = %d rows, want 364", len(rows))
+	}
+	if got := rows[363].Date.Format("2006-01-02"); got != "1994-12-30" {
+		t.Errorf("last row of 1994 is %s, want 1994-12-30", got)
+	}
+	start, end := dayBounds(rows[363].Date)
+	if end.Sub(start) != 24*time.Hour || end.Format("2006-01-02 15:04") != "1995-01-01 00:00" {
+		t.Errorf("1994-12-30 is [%v, %v), want 24 h ending at 1995-01-01 00:00", start, end)
+	}
+	if rows = Year(1995, 1.87, -157.4, loc); len(rows) != 365 || !rows[0].Date.Equal(end) {
+		t.Fatalf("Year(1995, Kiritimati) = %d rows from %v, want 365 from %v", len(rows), rows[0].Date, end)
+	}
+}
+
+// Asia/Amman set its clocks back from 01:00 to 00:00 on 2021-10-29, so that
+// date has two midnights and is 25 h long. time.Date returns the second one;
+// the day starts at the first, and the day before is an ordinary 24 h.
+func TestDayBoundsRepeatedMidnight(t *testing.T) {
+	loc := mustLoc(t, "Asia/Amman")
+	second := time.Date(2021, 10, 29, 0, 0, 0, 0, loc)
+	first := second.Add(-time.Hour)
+	if first.Format("2006-01-02 15:04 -0700") != "2021-10-29 00:00 +0300" {
+		t.Fatalf("setup: an hour before %v is %v, not the first midnight", second, first)
+	}
+	for _, in := range []time.Time{first.Add(30 * time.Minute), second.Add(12 * time.Hour)} {
+		start, end := dayBounds(in)
+		if !start.Equal(first) || end.Sub(start) != 25*time.Hour {
+			t.Errorf("dayBounds(%v) = [%v, %v), want 25 h from %v", in, start, end, first)
+		}
+	}
+	start, end := dayBounds(first.Add(-time.Minute))
+	if !end.Equal(first) || end.Sub(start) != 24*time.Hour {
+		t.Errorf("2021-10-28 is [%v, %v), want 24 h ending %v", start, end, first)
+	}
+}
+
+// Year 1 starts at the zero time.Time in UTC; its first day is still a row.
+func TestYearOne(t *testing.T) {
+	rows := Year(1, 0, 0, time.UTC)
+	if len(rows) != 365 || !rows[0].Date.IsZero() {
+		t.Fatalf("Year(1) = %d rows starting %v, want 365 from 0001-01-01", len(rows), rows[0].Date)
+	}
+}
+
+// SolarNoon is the upper meridian transit (hour angle 0) at every latitude.
+// It used to be the elevation maximum searched within an hour of that
+// estimate: 84 s late at 80 deg N near an equinox, 14 min late at 89 deg N,
+// and from 89.9 deg N to the pole the edge of the search window, an hour off.
+//
+// On 25 March the equation of time is close to -6 min in any almanac, so the
+// sun crosses the Greenwich meridian near 12:06 UTC; 12:05:57 is where this
+// library's own hour angle is 0, at every latitude.
+func TestSolarNoonIsTheTransit(t *testing.T) {
+	day := time.Date(2026, 3, 25, 12, 0, 0, 0, time.UTC)
+	want := time.Date(2026, 3, 25, 12, 5, 57, 0, time.UTC)
+	for _, lat := range []float64{-90, -89.9, -85, -45, 30, 60, 70, 80, 85, 89, 89.9, 90} {
+		ev := DayEvents(day, lat, 0)
+		near(t, fmt.Sprintf("lat %v SolarNoon", lat), ev.SolarNoon, want, 2*time.Second)
+		p := Compute(ev.SolarNoon, lat, 0)
+		if math.Abs(p.HourAngle) > 1e-4 {
+			t.Errorf("lat %v: hour angle at SolarNoon = %.6f deg, want 0", lat, p.HourAngle)
+		}
+		// The sun is due south of an observer north of its declination (1.7 deg N
+		// that day) and due north of one south of it.
+		wantAz := 180.0
+		if lat < p.Declination {
+			wantAz = 0
+		}
+		if d := math.Abs(math.Remainder(ev.NoonAzimuth-wantAz, 360)); d > 0.01 {
+			t.Errorf("lat %v: NoonAzimuth = %.4f, want %v", lat, ev.NoonAzimuth, wantAz)
+		}
+		if ev.NoonElevation != p.Elevation {
+			t.Errorf("lat %v: NoonElevation = %v, want the elevation at SolarNoon, %v",
+				lat, ev.NoonElevation, p.Elevation)
+		}
+	}
+}
+
+// transitInDay reports whether the sun crosses the observer's meridian during
+// the 24 h from start, from the hour angle at both ends alone: the hour angle
+// rises through 360 deg a day, so a day that starts before the transit (hour
+// angle <= 0) contains it, and one that starts after it contains the next one
+// only if the hour angle is past 0 again at the end.
+func transitInDay(start time.Time, lat, lon float64) bool {
+	return Compute(start, lat, lon).HourAngle <= 0 || Compute(start.Add(24*time.Hour), lat, lon).HourAngle > 0
+}
+
+// With UTC days at the antimeridian the transit falls at about 00:00. The
+// interval between transits is up to 30 s longer than 24 h in June and
+// December, so then a day can start seconds after one transit and end seconds
+// before the next. SolarNoon is the transit inside the day whenever there is
+// one, and otherwise the nearest, seconds outside it; it used to be up to a
+// minute outside the day on days that did contain a transit.
+func TestSolarNoonIsInsideTheDayThatHasATransit(t *testing.T) {
+	const lat = 10
+	without := 0
+	for _, lon := range []float64{180, -180, 179.9, -179.9} {
+		for _, r := range Year(2026, lat, lon, nil) {
+			end := r.Date.Add(24 * time.Hour)
+			if ha := Compute(r.SolarNoon, lat, lon).HourAngle; math.Abs(ha) > 1e-4 {
+				t.Fatalf("lon %v %s: hour angle at SolarNoon = %v", lon, r.Date.Format("2006-01-02"), ha)
+			}
+			inside := !r.SolarNoon.Before(r.Date) && r.SolarNoon.Before(end)
+			if has := transitInDay(r.Date, lat, lon); has != inside {
+				t.Errorf("lon %v %s: day has a transit = %v, but SolarNoon is %v",
+					lon, r.Date.Format("2006-01-02"), has, r.SolarNoon)
+			}
+			if !inside {
+				without++
+				if gap := max(r.Date.Sub(r.SolarNoon), r.SolarNoon.Sub(end)); gap > 30*time.Second {
+					t.Errorf("lon %v %s: SolarNoon %v is %v outside the day",
+						lon, r.Date.Format("2006-01-02"), r.SolarNoon, gap)
+				}
+				if ev := DayEvents(r.Date, lat, lon); !ev.SolarNoon.Equal(r.SolarNoon) {
+					t.Errorf("lon %v %s: DayEvents SolarNoon %v, Year %v",
+						lon, r.Date.Format("2006-01-02"), ev.SolarNoon, r.SolarNoon)
+				}
+			}
+		}
+	}
+	if without == 0 {
+		t.Error("no day without a transit was exercised")
+	}
+}
+
+// A day longer than 24 h can hold two transits; SolarNoon is the first.
+// Antarctica/Troll keeps UTC+2 in summer and UTC in winter, so 2026-10-25 is
+// 26 h long there; at 165 deg W the sun transits at about 00:44 +02 and again
+// at 22:44 +00.
+func TestSolarNoonIsTheFirstTransitOfALongDay(t *testing.T) {
+	loc := mustLoc(t, "Antarctica/Troll")
+	day := time.Date(2026, 10, 25, 12, 0, 0, 0, loc)
+	start, end := dayBounds(day)
+	if end.Sub(start) != 26*time.Hour {
+		t.Fatalf("setup: Troll 2026-10-25 spans %v, want 26h", end.Sub(start))
+	}
+	const lat, lon = -72, -165
+	var transits []time.Time
+	for o := time.Duration(0); o < 26*time.Hour; o += time.Minute {
+		a, b := Compute(start.Add(o), lat, lon).HourAngle, Compute(start.Add(o+time.Minute), lat, lon).HourAngle
+		if a < 0 && b >= 0 {
+			transits = append(transits, start.Add(o))
+		}
+	}
+	if len(transits) != 2 {
+		t.Fatalf("setup: %d transits in the day, want 2: %v", len(transits), transits)
+	}
+	ev := DayEvents(day, lat, lon)
+	if d := ev.SolarNoon.Sub(transits[0]); d < 0 || d > time.Minute {
+		t.Errorf("SolarNoon %v, want the first transit, within a minute after %v", ev.SolarNoon, transits[0])
+	}
+}
+
+// An event belongs to the calendar date it happens on. The doc comment used
+// to say DayLength equals Sunset-Sunrise on ordinary days, which is false
+// whenever the descent comes first: then Sunset-Sunrise is negative, and
+// DayLength is still the time the sun is up during the day.
+func TestEventsBelongToTheDateTheyHappenOn(t *testing.T) {
+	// A UTC day at Denver runs from 17:00 to 17:00 local standard time.
+	day := time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC)
+	start, end := dayBounds(day)
+	ev := DayEvents(day, 39.74, -104.99)
+	// USNO has Denver's sunrise on 2026-06-21 at 04:32 UTC-7, which is 11:32 UTC. The sunset in this
+	// UTC day is the one of the local evening before, 19:31 UTC-7 by this library.
+	near(t, "Sunset", ev.Sunset, time.Date(2026, 6, 21, 2, 31, 0, 0, time.UTC), usnoTol)
+	near(t, "Sunrise", ev.Sunrise, time.Date(2026, 6, 21, 11, 32, 0, 0, time.UTC), usnoTol)
+	if up := ev.Sunset.Sub(start) + end.Sub(ev.Sunrise); absDur(ev.DayLength-up) > 2*time.Second {
+		t.Errorf("DayLength = %v, want the time the sun is up in the day, %v", ev.DayLength, up)
+	}
+	if ev.PolarDay || ev.PolarNight {
+		t.Errorf("unexpected polar flags: %+v", ev)
+	}
+
+	// London, 2026-05-20: the astronomical dusk of the evening before falls at
+	// 00:15 BST, and dawn follows at 01:37.
+	london := mustLoc(t, "Europe/London")
+	ev = DayEvents(at(london, 2026, 5, 20, 12, 0), 51.5, -0.12)
+	near(t, "AstroDusk", ev.AstroDusk, at(london, 2026, 5, 20, 0, 16), time.Minute)
+	near(t, "AstroDawn", ev.AstroDawn, at(london, 2026, 5, 20, 1, 38), time.Minute)
+	up, down := Crossings(at(london, 2026, 5, 20, 12, 0), 51.5, -0.12, astroElev)
+	if !up.Equal(ev.AstroDawn) || !down.Equal(ev.AstroDusk) || !down.Before(up) {
+		t.Errorf("Crossings(-18) = %v, %v; want DayEvents' dawn %v and the earlier dusk %v",
+			up, down, ev.AstroDawn, ev.AstroDusk)
 	}
 }

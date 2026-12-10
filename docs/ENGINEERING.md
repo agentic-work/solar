@@ -143,7 +143,10 @@ These files differ from the shared template on purpose:
 - **`.gitattributes`** adds `internal/accuracy/testdata/** -text`: the cached Horizons and USNO responses must
   match their byte sizes in `manifest.json` (`TestManifestProvenance`), so git must never rewrite their line
   endings.
-- **`.gitignore`** adds a block for Go, after the template's entries:
+- **`.gitignore`** ignores per-tool agent files and directories as a whole (its last block), where the template
+  ignores only one settings file inside such a directory. The repository's guide for coding agents is
+  `AGENTS.md`, which names no tool; a per-tool file was once committed beside it and has been removed. It also
+  adds a block for Go, after the template's entries:
   - `/sun` and `/sun.exe`: the binary `go build ./cmd/sun` writes to the repository root (`make build` writes to
     `bin/`, which the template already ignores).
   - `*.test`: test binaries from `go test -c` and from profiling runs.
@@ -184,7 +187,8 @@ Statements no input can reach were deleted rather than excluded:
   subtractions is exact, so no result passes 180. `TestNightPolygonGrid`, `TestNightPolygonExactEquinox` and
   `TestNightPolygonSplitsAtAntimeridian` assert every vertex lies in [-180, 180].
 - `internal/accuracy`, `transitHA0`: `if est.IsZero() { return est }`. `est` is `DayEvents(...).SolarNoon`, which
-  `DayEvents` always sets, in polar night too.
+  `DayEvents` always sets, in polar night too. The whole function went later: it searched for hour angle 0
+  around `SolarNoon`, and `SolarNoon` is now that instant.
 - `internal/accuracy`, `fetchAll`: the error check after `json.MarshalIndent` of a slice of string and int fields,
   which cannot fail. The manifest is now written by `writeManifest` through a `json.Encoder`, whose error is the
   write error.

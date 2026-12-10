@@ -133,7 +133,7 @@ it straight from an HTTP handler.
 
 ```go
 london, _ := time.LoadLocation("Europe/London")
-ev := solar.DayEvents(time.Date(2026, 12, 21, 0, 0, 0, 0, london), 51.5074, -0.1278)
+ev := solar.DayEvents(time.Date(2026, 12, 21, 12, 0, 0, 0, london), 51.5074, -0.1278)
 fmt.Println("sunrise   ", ev.Sunrise.Format("15:04:05"))
 fmt.Println("solar noon", ev.SolarNoon.Format("15:04:05"))
 fmt.Println("sunset    ", ev.Sunset.Format("15:04:05"))
@@ -145,16 +145,27 @@ fmt.Println("day length", ev.DayLength.Round(time.Minute))
 ```
 
 The local calendar day is taken from the `time.Time`'s own location, and every
-returned time is in that location. `Events` also has `CivilDawn/Dusk` (−6°),
+returned time is in that location. Any instant inside the day selects it. Noon
+is the safe one to build: a zone that starts DST at midnight (Cuba, mainland
+Chile, the Azores) has no midnight that day, and `time.Date` resolves it to
+23:00 on the day before. `Events` also has `CivilDawn/Dusk` (−6°),
 `NauticalDawn/Dusk` (−12°), `AstroDawn/Dusk` (−18°), `GoldenAM`/`GoldenPM`
-(+6°), `NoonElevation` and `NoonAzimuth`.
+(+6°), `NoonElevation` and `NoonAzimuth`. `SolarNoon` is the meridian transit
+(hour angle 0), so `NoonAzimuth` is due south or due north.
+
+Each event is the first of its kind on that calendar date, as in an almanac.
+An evening event that falls after local midnight is therefore on the next
+date, ahead of that date's morning events (astronomical dusk at 00:15 and dawn
+at 01:37 in London in late May), so do not assume `Sunrise` is before
+`Sunset`. `DayLength` is the time the sun is up during the day, whatever the
+order.
 
 ### Polar day and polar night
 
 ```go
 oslo, _ := time.LoadLocation("Europe/Oslo")
-summer := solar.DayEvents(time.Date(2026, 6, 21, 0, 0, 0, 0, oslo), 69.6492, 18.9553)
-winter := solar.DayEvents(time.Date(2026, 12, 21, 0, 0, 0, 0, oslo), 69.6492, 18.9553)
+summer := solar.DayEvents(time.Date(2026, 6, 21, 12, 0, 0, 0, oslo), 69.6492, 18.9553)
+winter := solar.DayEvents(time.Date(2026, 12, 21, 12, 0, 0, 0, oslo), 69.6492, 18.9553)
 fmt.Println("June: polar day =", summer.PolarDay, "sunrise zero =", summer.Sunrise.IsZero())
 fmt.Println("Dec:  polar night =", winter.PolarNight, "day length =", winter.DayLength)
 // June: polar day = true sunrise zero = true
@@ -162,12 +173,31 @@ fmt.Println("Dec:  polar night =", winter.PolarNight, "day length =", winter.Day
 ```
 
 Events that don't happen are the zero `time.Time`, never a made-up value.
+In JSON (`json.Marshal` of an `Events` or a `DaySummary`, and `sun day` or
+`sun year` with `--format json`) they are `null`, and the day length is
+`dayLengthSeconds`, a number of seconds:
+
+```json
+{
+  "date": "2026-06-21T00:00:00+02:00",
+  "solarNoon": "2026-06-21T12:45:59.514211971+02:00",
+  "sunrise": null,
+  "sunset": null,
+  "dayLengthSeconds": 86400,
+  "polarDay": true,
+  "polarNight": false
+}
+```
+
+(Shortened: `civilDawn`, `civilDusk`, `nauticalDawn`, `nauticalDusk`,
+`astroDawn`, `astroDusk`, `goldenAmEnd`, `goldenPmStart`, `noonElevation` and
+`noonAzimuth` are there too.) `json.Unmarshal` reads the same form back.
 
 ### Any elevation threshold
 
 ```go
 london, _ := time.LoadLocation("Europe/London")
-day := time.Date(2026, 9, 1, 0, 0, 0, 0, london)
+day := time.Date(2026, 9, 1, 12, 0, 0, 0, london)
 up6, down6 := solar.Crossings(day, 51.5074, -0.1278, -6)
 up4, down4 := solar.Crossings(day, 51.5074, -0.1278, -4)
 fmt.Println("morning blue hour", up6.Format("15:04:05"), "-", up4.Format("15:04:05"))
@@ -193,8 +223,8 @@ for _, s := range solar.Path(day, 0, 0, 6*time.Hour) {
 // 00:00  az 274.84  el -88.17
 ```
 
-Samples run from local midnight to the next local midnight inclusive, so a
-DST day yields 23 or 25 hours of samples.
+Samples run from the start of the local day to the start of the next
+inclusive, so a DST day yields 23 or 25 hours of samples.
 
 ### A year of daylight
 
@@ -318,6 +348,19 @@ Every command takes `-h`. Times accept RFC 3339 or `YYYY-MM-DDTHH:MM` in
 `--tz`; zone data is embedded, so `--tz` works on any OS and in scratch
 containers.
 
+Without `--tz`, `day`, `path`, `year` and `analemma` use the whole-hour offset
+nearest the longitude (`UTC-7` at 105° W), so the day computed is the
+observer's own day; that is local mean time to the hour, not the civil zone,
+so pass `--tz` for clock times people there would recognise. `now` uses UTC.
+`sun day` lists its rows in the order the events happen: a dusk that falls
+after local midnight belongs to the evening before and is listed first.
+
+A date or year outside 1800-2200, the range the algorithm is meant for, still
+computes, with one warning line on stderr. `sun version` prints the module
+version the binary was built from (`go install ...@v1.2.3` prints `v1.2.3`; a
+build from a checkout prints its pseudo-version or commit), which is the
+version to quote in a bug report.
+
 ## Runnable programs in `examples/`
 
 | Program | What it shows |
@@ -350,8 +393,9 @@ Where each part lives is in [Project layout](#project-layout). Design notes:
   crossing (−0.833°, −6°, −12°, −18°, +6°) to 1 s. The extremum step is what
   catches a sun that clears a threshold, or dips below it, for less than one
   sample step (the first and last days of polar night and polar day), even
-  within the first or last step of the day. Solar noon is the true elevation
-  maximum near hour angle 0. The knots live in a fixed array inside the sampler,
+  within the first or last step of the day. Solar noon is the meridian
+  transit (hour angle 0), the same instant at every latitude. The knots live
+  in a fixed array inside the sampler,
   which is a stack value, so `DayEvents` makes no heap allocation on any local
   day up to 26 h long, DST days included, on every platform (asserted by tests
   that CI runs on Linux, macOS and Windows). Only a longer local day, which
@@ -361,7 +405,9 @@ Where each part lives is in [Project layout](#project-layout). Design notes:
   the threshold at midnight means polar day (`DayLength` = the whole local
   day); below means polar night (`DayLength` = 0). Missing events are zero
   times. A calendar day deleted by a zone change (Pacific/Apia, 2011-12-30)
-  is skipped rather than duplicated.
+  is skipped rather than duplicated, and a day whose midnight a zone change
+  skipped starts at the first instant that carries its date (01:00 in Cuba,
+  mainland Chile and the Azores on the day DST starts).
 - **Night polygons are built analytically.** For each meridian the night
   boundary is solved in closed form (`sin h = R cos(φ − a)`) and the rings are
   closed along a pole clamp at ±89.9° (Web Mercator can't draw ±90°). When the
@@ -389,9 +435,12 @@ refraction, azimuth conventions, a Horizons spot check, a 100,000-point
 randomised range sweep, DST days in New York, polar day and night in Tromsø,
 a sunrise that lasts under one sample step, a sub-step dip below the horizon
 just after and just before local midnight, the deleted Apia calendar day,
+days whose local midnight a zone change skipped or repeated, a year in every
+such zone, the meridian transit at the poles and at the antimeridian,
 zero allocations in `DayEvents` on days up to 26 h, a 48 h local day, the
 equator at equinox, terminator points lying on the elevation contour, night
-polygons over a lat/lon grid, and antimeridian splitting. `FuzzDayEvents`
+polygons over a lat/lon grid, antimeridian splitting, the limits on sampling
+arguments, and the JSON form of a day with missing events. `FuzzDayEvents`
 checks that any instant from 1800 to 2200, at any place, in zones with unusual
 histories, gives a coherent day. Statement coverage is 100 % for the library,
 the CLI and the accuracy harness, and CI fails below it. CI also runs mutation
@@ -415,10 +464,11 @@ no terrain, and ΔT ignored (≈0.0008° in 2026). The algorithm is intended for
 ```text
 solar/
 ├── solar.go          Compute: NOAA/Meeus ephemeris -> topocentric az/el, refraction, subsolar point
-├── events.go         DayEvents, Crossings, Year: per-day sampler, extremum refinement, bisection, golden-section noon
+├── events.go         DayEvents, Crossings, Year: per-day sampler, extremum refinement, bisection, transit
 ├── geometry.go       Path, Analemma, Terminator, NightPolygon (spherical trig, GeoJSON-safe rings)
-├── types.go          Events, Sample, DaySummary (JSON-tagged)
+├── types.go          Events, Sample, DaySummary and their JSON form
 ├── AGENTS.md         guide for coding agents
+├── CHANGELOG.md      what changed for callers of the library and users of the CLI
 ├── cmd/sun/          the CLI (stdlib flag; run() is testable without exiting)
 ├── examples/         five runnable programs
 ├── internal/accuracy/  offline comparison against JPL Horizons + USNO, with the raw responses cached

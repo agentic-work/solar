@@ -21,7 +21,7 @@ func ExampleCompute() {
 // Sunrise, sunset, twilights and solar noon for one local calendar day.
 func ExampleDayEvents() {
 	london, _ := time.LoadLocation("Europe/London")
-	day := time.Date(2026, 12, 21, 0, 0, 0, 0, london)
+	day := time.Date(2026, 12, 21, 12, 0, 0, 0, london)
 	ev := solar.DayEvents(day, 51.5074, -0.1278)
 	fmt.Println("sunrise   ", ev.Sunrise.Format("15:04:05"))
 	fmt.Println("solar noon", ev.SolarNoon.Format("15:04:05"))
@@ -37,8 +37,8 @@ func ExampleDayEvents() {
 // Inside the Arctic Circle the sun may not rise or set at all.
 func ExampleDayEvents_polar() {
 	oslo, _ := time.LoadLocation("Europe/Oslo")
-	summer := solar.DayEvents(time.Date(2026, 6, 21, 0, 0, 0, 0, oslo), 69.6492, 18.9553)
-	winter := solar.DayEvents(time.Date(2026, 12, 21, 0, 0, 0, 0, oslo), 69.6492, 18.9553)
+	summer := solar.DayEvents(time.Date(2026, 6, 21, 12, 0, 0, 0, oslo), 69.6492, 18.9553)
+	winter := solar.DayEvents(time.Date(2026, 12, 21, 12, 0, 0, 0, oslo), 69.6492, 18.9553)
 	fmt.Println("June: polar day =", summer.PolarDay, "sunrise zero =", summer.Sunrise.IsZero())
 	fmt.Println("Dec:  polar night =", winter.PolarNight, "day length =", winter.DayLength)
 	// Output:
@@ -152,7 +152,7 @@ func ExampleRefraction() {
 // "blue hour" band between -6° and -4°.
 func ExampleCrossings() {
 	london, _ := time.LoadLocation("Europe/London")
-	day := time.Date(2026, 9, 1, 0, 0, 0, 0, london)
+	day := time.Date(2026, 9, 1, 12, 0, 0, 0, london)
 	up6, down6 := solar.Crossings(day, 51.5074, -0.1278, -6)
 	up4, down4 := solar.Crossings(day, 51.5074, -0.1278, -4)
 	fmt.Println("morning blue hour", up6.Format("15:04:05"), "-", up4.Format("15:04:05"))
